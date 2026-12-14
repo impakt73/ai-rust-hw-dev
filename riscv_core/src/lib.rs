@@ -298,6 +298,12 @@ pub struct SkidBufferWrapper;
 pub struct SquareWaveGeneratorWrapper;
 
 #[verilog(
+    src = "../rtl/common/wrappers/pwm_generator_wrapper.sv",
+    name = "pwm_generator_wrapper"
+)]
+pub struct PwmGeneratorWrapper;
+
+#[verilog(
     src = "../rtl/common/wrappers/debouncer_wrapper.sv",
     name = "debouncer_wrapper"
 )]
@@ -772,6 +778,13 @@ pub fn create_square_wave_generator_runtime() -> Result<VerilatorRuntime, Box<dy
     create_runtime(&[
         "primitives/square_wave_generator.sv",
         "wrappers/square_wave_generator_wrapper.sv",
+    ])
+}
+
+pub fn create_pwm_generator_runtime() -> Result<VerilatorRuntime, Box<dyn std::error::Error>> {
+    create_runtime(&[
+        "primitives/pwm_generator.sv",
+        "wrappers/pwm_generator_wrapper.sv",
     ])
 }
 

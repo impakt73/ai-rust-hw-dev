@@ -37,18 +37,21 @@ on:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     env:
       FPGA_TOOL_CACHE_VERSION: v4
     
     steps:
     - uses: actions/checkout@v4
-    
+
+    - name: Refresh apt package index
+      run: sudo apt-get update
+
     - name: Cache and install system packages
       uses: awalsh128/cache-apt-pkgs-action@v1
       with:
         packages: verilator libasound2-dev libudev-dev yosys fpga-trellis fpga-trellis-database nextpnr-ecp5 openfpgaloader
-        version: v4
+        version: v5
     
     - name: Verify Verilator installation
       run: verilator --version
