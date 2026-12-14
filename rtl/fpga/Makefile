@@ -26,6 +26,7 @@ RTL_SOURCES = \
 	$(RTL_DIR)/primitives/cdc_handshake.sv \
 	$(RTL_DIR)/primitives/sine_table.sv \
 	$(RTL_DIR)/primitives/square_wave_generator.sv \
+	$(RTL_DIR)/primitives/pwm_generator.sv \
 	$(RTL_DIR)/primitives/tone_generator.sv \
 	$(RTL_DIR)/primitives/video_sync.sv \
 	$(RTL_DIR)/io/apf_bus_bridge.sv \

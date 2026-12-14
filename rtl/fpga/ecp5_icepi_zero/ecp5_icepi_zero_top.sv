@@ -88,13 +88,14 @@ module ecp5_icepi_zero_top #(
 
     logic led_pwm_gate;
 
-    square_wave_generator #(
+    pwm_generator #(
         .CLK_FREQ_HZ(50_000_000),
-        .WAVE_FREQ_MILLIHERTZ(1_000_000)
+        .PWM_FREQ_HZ(100_000),
+        .DUTY_PERCENT(25)
     ) led_pwm_generator_inst (
         .clk(sys_clk),
         .rst(~rst_n_btn_debounced),
-        .square_wave(led_pwm_gate)
+        .pwm_out(led_pwm_gate)
     );
 
     assign led = sys_led_out[4:0] & {5{led_pwm_gate}};
