@@ -86,7 +86,18 @@ module ecp5_icepi_zero_top #(
         .sdram_word_busy(1'b0)
     );
 
-    assign led = sys_led_out[4:0];
+    logic led_pwm_gate;
+
+    square_wave_generator #(
+        .CLK_FREQ_HZ(50_000_000),
+        .WAVE_FREQ_MILLIHERTZ(1_000_000)
+    ) led_pwm_generator_inst (
+        .clk(sys_clk),
+        .rst(~rst_n_btn_debounced),
+        .square_wave(led_pwm_gate)
+    );
+
+    assign led = sys_led_out[4:0] & {5{led_pwm_gate}};
 
 endmodule
 `default_nettype wire
