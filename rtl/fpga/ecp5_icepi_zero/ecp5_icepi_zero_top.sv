@@ -91,7 +91,7 @@ module ecp5_icepi_zero_top #(
     pwm_generator #(
         .CLK_FREQ_HZ(50_000_000),
         .PWM_FREQ_HZ(100_000),
-        .DUTY_PERCENT(25)
+        .DUTY_PERCENT(5)
     ) led_pwm_generator_inst (
         .clk(sys_clk),
         .rst(~rst_n_btn_debounced),
