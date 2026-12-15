@@ -8,12 +8,17 @@ description = "FPGA host interface for RISC-V CPU over serial connection"
 name = "fpga-host"
 path = "src/main.rs"
 
+[[bin]]
+name = "sdram-probe"
+path = "src/bin/sdram_probe.rs"
+
 [dependencies]
 bus-shared = { path = "../bus-shared" }
 clap = { version = "4.4", features = ["derive"] }
 device-runtime = { path = "../device-runtime" }
 log = "0.4"
 riscv_shared = { path = "../riscv_shared" }
+serialport = "4.6"
 shell-words = "1.1"
 
 # TUI dependencies

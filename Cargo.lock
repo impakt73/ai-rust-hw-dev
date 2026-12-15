@@ -907,6 +907,7 @@ dependencies = [
  "log",
  "ratatui",
  "riscv_shared",
+ "serialport",
  "shell-words",
 ]
 

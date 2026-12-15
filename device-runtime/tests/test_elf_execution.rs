@@ -171,7 +171,7 @@ fn test_memory_pattern_dump() {
     const TEST_PATTERN_SIZE: usize = 256;
 
     let mut memory_data = vec![0u8; TEST_PATTERN_SIZE];
-    for (word_idx, chunk) in memory_data.chunks_exact_mut(4).enumerate() {
+    for (word_idx, chunk) in memory_data.as_chunks_mut::<4>().0.iter_mut().enumerate() {
         let addr = TEST_MEMORY_BASE + (word_idx as u32) * 4;
         let word = read_word_with_timeout(runtime.as_mut(), addr, SHORT_TIMEOUT);
         chunk.copy_from_slice(&word.to_le_bytes());
