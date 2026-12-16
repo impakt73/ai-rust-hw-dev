@@ -134,6 +134,8 @@ module sdram_controller #(
     localparam int unsigned TWR_CYCLES = max_u(2, ns_to_cycles_ceil(15));
     localparam int unsigned TRAS_CYCLES = max_u(2, ns_to_cycles_ceil(T_RAS_NS));
     localparam int unsigned TRC_CYCLES = max_u(TRAS_CYCLES, ns_to_cycles_ceil(T_RC_NS));
+    localparam int unsigned ACT_TO_CMD_CYCLES =
+        max_u(TRCD_CYCLES, max_u(2, TRAS_CYCLES - 2));
     localparam int unsigned ACT_GUARD_CYCLES = max_u(TRC_CYCLES, TRAS_CYCLES + TRP_CYCLES);
     localparam int unsigned ACT_GUARD_WIDTH = (ACT_GUARD_CYCLES <= 1) ? 1 : $clog2(ACT_GUARD_CYCLES);
     localparam int unsigned READ_RECOVERY_CYCLES = max_u(2, TRP_CYCLES + 1);
@@ -399,10 +401,9 @@ module sdram_controller #(
                 end
 
                 ST_IDLE: begin
-                    word_busy <= req_pending;
+                    word_busy <= req_pending || word_rd || word_wr;
                     if (act_guard_counter == '0) begin
                         if (refresh_pending) begin
-                            word_busy <= 1'b1;
                             state <= ST_REFRESH;
                         end else if (req_pending) begin
                             req_pending <= 1'b0;
@@ -415,14 +416,14 @@ module sdram_controller #(
                 ST_REFRESH: begin
                     phy_cmd_reg <= CMD_AUTOREF;
                     refresh_pending <= 1'b0;
+                    word_busy <= req_pending || word_rd || word_wr;
                     wait_counter <= TIMER_WIDTH'(TRFC_CYCLES - 1);
                     state <= ST_REFRESH_WAIT;
                 end
 
                 ST_REFRESH_WAIT: begin
-                    word_busy <= 1'b1;
+                    word_busy <= req_pending || word_rd || word_wr;
                     if (wait_counter == '0) begin
-                        word_busy <= req_pending || word_rd || word_wr;
                         state <= ST_IDLE;
                     end else begin
                         wait_counter <= wait_counter - 1'b1;
@@ -434,7 +435,7 @@ module sdram_controller #(
                     phy_ba_reg <= 2'(req_bank);
                     phy_a_reg <= 13'(req_row);
                     act_guard_counter <= ACT_GUARD_WIDTH'(ACT_GUARD_CYCLES - 1);
-                    wait_counter <= TIMER_WIDTH'(TRCD_CYCLES - 1);
+                    wait_counter <= TIMER_WIDTH'(ACT_TO_CMD_CYCLES - 1);
                     state <= ST_ACTIVATE_WAIT;
                 end
 

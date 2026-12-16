@@ -10,7 +10,7 @@ module ecp5_icepi_zero_sdram_probe_p1_top #(
     parameter int unsigned BASE_READ_CAPTURE_STAGES = 0,
     parameter int unsigned CAS_LATENCY = 3,
     parameter int unsigned BAUD_RATE = 115_200,
-    parameter int unsigned CHIP_PHASE_DEG = 90,
+    parameter int unsigned CHIP_PHASE_DEG = 225,
     parameter int unsigned SAMPLE_PHASE_DEG = 270
 ) (
     input  wire logic        clk,
