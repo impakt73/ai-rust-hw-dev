@@ -65,6 +65,11 @@ module sdram_probe_reporter #(
     localparam int LIT_D_TIMEOUT      = 36;
     localparam int LIT_D_ERR_RANGE    = 37;
     localparam int LIT_SPACE          = 38;
+    localparam int LIT_PHASE_PREFIX   = 39;
+    localparam int LIT_SWEEP_PREFIX   = 40;
+    localparam int LIT_SWEEP_PASS     = 41;
+    localparam int LIT_SWEEP_FAIL     = 42;
+    localparam int LIT_SWEEP_DONE_PFX = 43;
 
     localparam int K_PROBE        = 0;
     localparam int K_INIT_PASS    = 1;
@@ -92,6 +97,10 @@ module sdram_probe_reporter #(
     localparam int K_D_OK         = 23;
     localparam int K_D_TIMEOUT    = 24;
     localparam int K_D_ERR_RANGE  = 25;
+    localparam int K_PHASE        = 26;
+    localparam int K_SWEEP_PASS   = 27;
+    localparam int K_SWEEP_FAIL   = 28;
+    localparam int K_SWEEP_DONE   = 29;
 
     typedef enum logic [2:0] {
         R_IDLE,
@@ -367,6 +376,38 @@ module sdram_probe_reporter #(
                         default: script_token = {TOK_END, 12'd0};
                     endcase
                 end
+                K_PHASE: begin
+                    case (s)
+                        0: script_token = {TOK_LIT, 12'(LIT_PHASE_PREFIX)};
+                        1: script_token = {TOK_HEX8, 12'd0};
+                        2: script_token = {TOK_LIT, 12'(LIT_CRLF)};
+                        default: script_token = {TOK_END, 12'd0};
+                    endcase
+                end
+                K_SWEEP_PASS: begin
+                    case (s)
+                        0: script_token = {TOK_LIT, 12'(LIT_SWEEP_PREFIX)};
+                        1: script_token = {TOK_HEX8, 12'd0};
+                        2: script_token = {TOK_LIT, 12'(LIT_SWEEP_PASS)};
+                        default: script_token = {TOK_END, 12'd0};
+                    endcase
+                end
+                K_SWEEP_FAIL: begin
+                    case (s)
+                        0: script_token = {TOK_LIT, 12'(LIT_SWEEP_PREFIX)};
+                        1: script_token = {TOK_HEX8, 12'd0};
+                        2: script_token = {TOK_LIT, 12'(LIT_SWEEP_FAIL)};
+                        default: script_token = {TOK_END, 12'd0};
+                    endcase
+                end
+                K_SWEEP_DONE: begin
+                    case (s)
+                        0: script_token = {TOK_LIT, 12'(LIT_SWEEP_DONE_PFX)};
+                        1: script_token = {TOK_DEC, 12'd0};
+                        2: script_token = {TOK_LIT, 12'(LIT_CRLF)};
+                        default: script_token = {TOK_END, 12'd0};
+                    endcase
+                end
                 default: script_token = {TOK_END, 12'd0};
             endcase
         end
@@ -414,6 +455,11 @@ module sdram_probe_reporter #(
                 LIT_D_TIMEOUT: lit_len = 6'd10;
                 LIT_D_ERR_RANGE: lit_len = 6'd13;
                 LIT_SPACE: lit_len = 6'd1;
+                LIT_PHASE_PREFIX: lit_len = 6'd6;
+                LIT_SWEEP_PREFIX: lit_len = 6'd6;
+                LIT_SWEEP_PASS: lit_len = 6'd7;
+                LIT_SWEEP_FAIL: lit_len = 6'd7;
+                LIT_SWEEP_DONE_PFX: lit_len = 6'd11;
                 default: lit_len = 6'd0;
             endcase
         end
@@ -469,6 +515,11 @@ module sdram_probe_reporter #(
                 LIT_D_TIMEOUT: begin s = "D TIMEOUT "; len = 10; end
                 LIT_D_ERR_RANGE: begin s = "D ERR RANGE\r\n"; len = 13; end
                 LIT_SPACE: begin s = " "; len = 1; end
+                LIT_PHASE_PREFIX: begin s = "PHASE "; len = 6; end
+                LIT_SWEEP_PREFIX: begin s = "SWEEP "; len = 6; end
+                LIT_SWEEP_PASS: begin s = " PASS\r\n"; len = 7; end
+                LIT_SWEEP_FAIL: begin s = " FAIL\r\n"; len = 7; end
+                LIT_SWEEP_DONE_PFX: begin s = "SWEEP DONE "; len = 11; end
                 default: begin s = '0; len = 0; end
             endcase
             k = len - 1 - int'(idx);
@@ -810,6 +861,8 @@ module ecp5_icepi_zero_sdram_probe_top #(
     parameter int unsigned PROBE_STAGE = 0,
     parameter bit CHIP_CLK_INVERT = 1'b0,
     parameter bit SAMPLE_CLK_INVERTED = 1'b0,
+    parameter int unsigned CHIP_PHASE_DEG = 90,
+    parameter int unsigned SAMPLE_PHASE_DEG = 270,
     parameter int unsigned EXTRA_READ_LATENCY_CYCLES = 0,
     parameter int unsigned BASE_READ_CAPTURE_STAGES = 0,
     parameter int unsigned CAS_LATENCY = 3,
@@ -831,14 +884,24 @@ module ecp5_icepi_zero_sdram_probe_top #(
     output logic             sdram_rasn
 );
 
-    localparam int unsigned CLK_FREQ_HZ = 50_000_000;
+    localparam int unsigned BOARD_CLK_FREQ_HZ = 50_000_000;
+    localparam int unsigned CONTROLLER_CLK_FREQ_HZ =
+        (PROBE_STAGE == 0) ? 50_000_000 : 100_000_000;
     localparam int unsigned BUTTON_DEBOUNCE_US = 10_000;
     localparam logic [17:0] INIT_TIMEOUT_CYCLES = 18'd100_000;
     localparam int unsigned OP_TIMEOUT_CYCLES = 1000;
     localparam logic [16:0] SOFT_RESET_CYCLES = 17'd50_000;
     localparam logic [19:0] REFRESH_PERSIST_CYCLES = 20'd500_000;
-    localparam int unsigned CHIP_CLK_DEG = CHIP_CLK_INVERT ? 0 : 180;
-    localparam int unsigned SAMPLE_CLK_DEG = SAMPLE_CLK_INVERTED ? 180 : 0;
+    localparam int unsigned CHIP_PHASE_EFF_DEG = CHIP_PHASE_DEG % 360;
+    localparam int unsigned SAMPLE_PHASE_EFF_DEG = SAMPLE_PHASE_DEG % 360;
+    localparam int unsigned CHIP_CLK_DEG =
+        (PROBE_STAGE == 0) ?
+            (CHIP_CLK_INVERT ? 0 : 180) :
+            (CHIP_CLK_INVERT ? ((CHIP_PHASE_EFF_DEG + 180) % 360) : CHIP_PHASE_EFF_DEG);
+    localparam int unsigned SAMPLE_CLK_DEG =
+        (PROBE_STAGE == 0) ?
+            (SAMPLE_CLK_INVERTED ? 180 : 0) :
+            (SAMPLE_CLK_INVERTED ? ((SAMPLE_PHASE_EFF_DEG + 180) % 360) : SAMPLE_PHASE_EFF_DEG);
     localparam logic [31:0] PATTERN_A = 32'hA5A5_5A5A;
     localparam logic [31:0] PATTERN_B = 32'h5A5A_A5A5;
 
@@ -849,8 +912,10 @@ module ecp5_icepi_zero_sdram_probe_top #(
     localparam logic [3:0] OP_W      = 4'd4;
     localparam logic [3:0] OP_D      = 4'd5;
     localparam logic [3:0] OP_X      = 4'd6;
-    localparam logic [3:0] OP_NOPLL  = 4'd7;
-    localparam logic [3:0] OP_ERR    = 4'd8;
+    localparam logic [3:0] OP_PINC   = 4'd7;
+    localparam logic [3:0] OP_PDEC   = 4'd8;
+    localparam logic [3:0] OP_SWEEP  = 4'd9;
+    localparam logic [3:0] OP_ERR    = 4'd10;
 
     localparam int K_PROBE        = 0;
     localparam int K_INIT_PASS    = 1;
@@ -878,6 +943,10 @@ module ecp5_icepi_zero_sdram_probe_top #(
     localparam int K_D_OK         = 23;
     localparam int K_D_TIMEOUT    = 24;
     localparam int K_D_ERR_RANGE  = 25;
+    localparam int K_PHASE        = 26;
+    localparam int K_SWEEP_PASS   = 27;
+    localparam int K_SWEEP_FAIL   = 28;
+    localparam int K_SWEEP_DONE   = 29;
 
     // Board reset: synchronize and debounce the active-low pushbutton.
     logic rst_n_btn_sync2;
@@ -894,7 +963,7 @@ module ecp5_icepi_zero_sdram_probe_top #(
     );
 
     debouncer #(
-        .CLK_FREQ_HZ(CLK_FREQ_HZ),
+        .CLK_FREQ_HZ(BOARD_CLK_FREQ_HZ),
         .STABLE_TIME_US(BUTTON_DEBOUNCE_US)
     ) rst_n_btn_debouncer_inst (
         .clk(clk),
@@ -905,16 +974,101 @@ module ecp5_icepi_zero_sdram_probe_top #(
 
     assign rst_board = ~rst_n_btn_debounced;
 
+    logic ctrl_clk;
+    logic sample_clk;
+    logic ctrl_rst;
+    logic pll_phasedir;
+    logic pll_phasestep;
+    logic pll_phaseloadreg;
+    logic probe_reset_clean;
     logic soft_reset_trigger;
     logic [16:0] soft_reset_counter;
     logic soft_reset_active;
     logic probe_rst;
 
     assign soft_reset_active = (soft_reset_counter != 17'd0);
-    assign probe_rst = rst_board | soft_reset_active;
+    assign probe_rst = probe_reset_clean | soft_reset_active;
+
+    generate
+        if (PROBE_STAGE == 0) begin : gen_direct_clocking
+            assign ctrl_clk = clk;
+            assign sample_clk = SAMPLE_CLK_INVERTED ? ~clk : clk;
+            assign ctrl_rst = probe_rst;
+            assign probe_reset_clean = rst_board;
+
+            ODDRX1F sdram_clk_oddr (
+                .SCLK(clk),
+                .RST(probe_rst),
+                .D0(CHIP_CLK_INVERT ? 1'b1 : 1'b0),
+                .D1(CHIP_CLK_INVERT ? 1'b0 : 1'b1),
+                .Q(sdram_clk)
+            );
+        end else begin : gen_pll_clocking
+            logic [3:0] pll_clk_o;
+            logic pll_locked;
+            logic pll_locked_board_sync;
+            logic ctrl_rst_sync;
+
+            ff_sync #(
+                .STAGES(2),
+                .WIDTH(1)
+            ) pll_locked_sync_inst (
+                .clk(clk),
+                .rst(1'b0),
+                .din(pll_locked),
+                .dout(pll_locked_board_sync)
+            );
+
+            ecp5pll #(
+                .in_hz(50_000_000),
+                .out0_hz(100_000_000),
+                .out0_deg(0),
+                .out1_hz(100_000_000),
+                .out1_deg(CHIP_PHASE_DEG),
+                .out2_hz(100_000_000),
+                .out2_deg(SAMPLE_PHASE_DEG),
+                .out3_hz(0),
+                .dynamic_en(1)
+            ) pll_inst (
+                .clk_i(clk),
+                .clk_o(pll_clk_o),
+                .reset(1'b0),
+                .standby(1'b0),
+                .phasesel(2'd1),
+                .phasedir(pll_phasedir),
+                .phasestep(pll_phasestep),
+                .phaseloadreg(pll_phaseloadreg),
+                .locked(pll_locked)
+            );
+
+            assign ctrl_clk = pll_clk_o[0];
+            assign sample_clk =
+                SAMPLE_CLK_INVERTED ? ~pll_clk_o[2] : pll_clk_o[2];
+            assign probe_reset_clean = rst_board | ~pll_locked_board_sync;
+            ff_sync #(
+                .STAGES(2),
+                .WIDTH(1),
+                .RESET_VALUE(1'b1)
+            ) ctrl_rst_sync_inst (
+                .clk(ctrl_clk),
+                .rst(probe_rst),
+                .din(1'b0),
+                .dout(ctrl_rst_sync)
+            );
+            assign ctrl_rst = ctrl_rst_sync;
+
+            ODDRX1F sdram_clk_oddr (
+                .SCLK(pll_clk_o[1]),
+                .RST(probe_rst),
+                .D0(CHIP_CLK_INVERT ? 1'b0 : 1'b1),
+                .D1(CHIP_CLK_INVERT ? 1'b1 : 1'b0),
+                .Q(sdram_clk)
+            );
+        end
+    endgenerate
 
     always_ff @(posedge clk) begin
-        if (rst_board) begin
+        if (probe_reset_clean) begin
             soft_reset_counter <= '0;
         end else if (soft_reset_trigger) begin
             soft_reset_counter <= SOFT_RESET_CYCLES;
@@ -922,20 +1076,6 @@ module ecp5_icepi_zero_sdram_probe_top #(
             soft_reset_counter <= soft_reset_counter - 1'b1;
         end
     end
-
-    logic clk_ctrl;
-    logic sample_clk;
-
-    assign clk_ctrl = clk;
-    assign sample_clk = SAMPLE_CLK_INVERTED ? ~clk : clk;
-
-    ODDRX1F sdram_clk_oddr (
-        .SCLK(clk),
-        .RST(probe_rst),
-        .D0(CHIP_CLK_INVERT ? 1'b1 : 1'b0),
-        .D1(CHIP_CLK_INVERT ? 1'b0 : 1'b1),
-        .Q(sdram_clk)
-    );
 
     logic [7:0] uart_tx_data;
     logic uart_tx_valid;
@@ -949,11 +1089,11 @@ module ecp5_icepi_zero_sdram_probe_top #(
     assign uart_rx_ready = 1'b1;
 
     uart #(
-        .CLK_FREQ_HZ(CLK_FREQ_HZ),
+        .CLK_FREQ_HZ(BOARD_CLK_FREQ_HZ),
         .BAUD_RATE(BAUD_RATE)
     ) uart_inst (
         .clk(clk),
-        .rst(rst_board),
+        .rst(probe_reset_clean),
         .tx_data(uart_tx_data),
         .tx_valid(uart_tx_valid),
         .tx_ready(uart_tx_ready),
@@ -982,7 +1122,7 @@ module ecp5_icepi_zero_sdram_probe_top #(
         .CAS_LATENCY(CAS_LATENCY)
     ) reporter_inst (
         .clk(clk),
-        .rst(rst_board),
+        .rst(probe_reset_clean),
         .start(r_start),
         .kind(r_kind),
         .arg0(r_arg0),
@@ -1002,8 +1142,15 @@ module ecp5_icepi_zero_sdram_probe_top #(
     logic [31:0] word_q;
     logic word_busy;
 
+    logic ctrl_word_rd;
+    logic ctrl_word_wr;
+    logic [23:0] ctrl_word_addr;
+    logic [31:0] ctrl_word_data;
+    logic [31:0] ctrl_word_q;
+    logic ctrl_word_busy;
+
     sdram_controller #(
-        .CONTROLLER_CLK_FREQ_HZ(50_000_000),
+        .CONTROLLER_CLK_FREQ_HZ(CONTROLLER_CLK_FREQ_HZ),
         .CAS_LATENCY(CAS_LATENCY),
         .EXTRA_READ_LATENCY_CYCLES(EXTRA_READ_LATENCY_CYCLES),
         .BASE_READ_CAPTURE_STAGES(BASE_READ_CAPTURE_STAGES),
@@ -1018,9 +1165,9 @@ module ecp5_icepi_zero_sdram_probe_top #(
         .T_RAS_NS(42),
         .T_RC_NS(60)
     ) sdram_controller_inst (
-        .controller_clk(clk_ctrl),
+        .controller_clk(ctrl_clk),
         .sample_clk(sample_clk),
-        .rst(probe_rst),
+        .rst(ctrl_rst),
         .phy_cke(sdram_cke),
         .phy_cas(sdram_casn),
         .phy_ras(sdram_rasn),
@@ -1029,13 +1176,100 @@ module ecp5_icepi_zero_sdram_probe_top #(
         .phy_a(sdram_a),
         .phy_dq(sdram_dq),
         .phy_dqm(sdram_dqm),
-        .word_rd(word_rd),
-        .word_wr(word_wr),
-        .word_addr(word_addr),
-        .word_data(word_data),
-        .word_q(word_q),
-        .word_busy(word_busy)
+        .word_rd(ctrl_word_rd),
+        .word_wr(ctrl_word_wr),
+        .word_addr(ctrl_word_addr),
+        .word_data(ctrl_word_data),
+        .word_q(ctrl_word_q),
+        .word_busy(ctrl_word_busy)
     );
+
+    generate
+        if (PROBE_STAGE == 0) begin : gen_direct_word_path
+            assign ctrl_word_rd = word_rd;
+            assign ctrl_word_wr = word_wr;
+            assign ctrl_word_addr = word_addr;
+            assign ctrl_word_data = word_data;
+            assign word_q = ctrl_word_q;
+            assign word_busy = ctrl_word_busy;
+        end else begin : gen_cdc_word_path
+            logic word_req_toggle;
+            logic word_req_is_write;
+            logic [23:0] word_req_addr;
+            logic [31:0] word_req_data;
+            logic ctrl_req_sync1;
+            logic ctrl_req_sync2;
+            logic ctrl_req_seen;
+            logic ctrl_word_rd_reg;
+            logic ctrl_word_wr_reg;
+            logic [23:0] ctrl_word_addr_reg;
+            logic [31:0] ctrl_word_data_reg;
+
+            always_ff @(posedge clk) begin
+                if (probe_rst) begin
+                    word_req_toggle <= 1'b0;
+                    word_req_is_write <= 1'b0;
+                    word_req_addr <= 24'd0;
+                    word_req_data <= 32'd0;
+                end else if (word_rd || word_wr) begin
+                    word_req_toggle <= ~word_req_toggle;
+                    word_req_is_write <= word_wr;
+                    word_req_addr <= word_addr;
+                    word_req_data <= word_data;
+                end
+            end
+
+            always_ff @(posedge ctrl_clk) begin
+                if (ctrl_rst) begin
+                    ctrl_req_sync1 <= 1'b0;
+                    ctrl_req_sync2 <= 1'b0;
+                    ctrl_req_seen <= 1'b0;
+                    ctrl_word_rd_reg <= 1'b0;
+                    ctrl_word_wr_reg <= 1'b0;
+                    ctrl_word_addr_reg <= 24'd0;
+                    ctrl_word_data_reg <= 32'd0;
+                end else begin
+                    ctrl_req_sync1 <= word_req_toggle;
+                    ctrl_req_sync2 <= ctrl_req_sync1;
+                    ctrl_word_rd_reg <= 1'b0;
+                    ctrl_word_wr_reg <= 1'b0;
+                    if (ctrl_req_sync2 != ctrl_req_seen) begin
+                        ctrl_req_seen <= ctrl_req_sync2;
+                        ctrl_word_rd_reg <= ~word_req_is_write;
+                        ctrl_word_wr_reg <= word_req_is_write;
+                        ctrl_word_addr_reg <= word_req_addr;
+                        ctrl_word_data_reg <= word_req_data;
+                    end
+                end
+            end
+
+            assign ctrl_word_rd = ctrl_word_rd_reg;
+            assign ctrl_word_wr = ctrl_word_wr_reg;
+            assign ctrl_word_addr = ctrl_word_addr_reg;
+            assign ctrl_word_data = ctrl_word_data_reg;
+
+            ff_sync #(
+                .STAGES(2),
+                .WIDTH(1),
+                .RESET_VALUE(1'b1)
+            ) word_busy_sync_inst (
+                .clk(clk),
+                .rst(probe_rst),
+                .din(ctrl_word_busy),
+                .dout(word_busy)
+            );
+
+            ff_sync #(
+                .STAGES(2),
+                .WIDTH(32)
+            ) word_q_sync_inst (
+                .clk(clk),
+                .rst(probe_rst),
+                .din(ctrl_word_q),
+                .dout(word_q)
+            );
+        end
+    endgenerate
 
     assign sdram_csn = 1'b0;
 
@@ -1095,6 +1329,9 @@ module ecp5_icepi_zero_sdram_probe_top #(
     logic [32:0] parsed_hex_a;
     logic [32:0] parsed_hex_b;
     logic [32:0] parsed_dec;
+    logic [31:0] rx_dec_accum;
+    logic [5:0] rx_dec_count;
+    logic rx_dec_ok;
 
     function automatic logic [32:0] parse_hex8_at(input logic [5:0] start_idx);
         logic ok;
@@ -1122,34 +1359,10 @@ module ecp5_icepi_zero_sdram_probe_top #(
         end
     endfunction
 
-    function automatic logic [32:0] parse_dec_at(
-        input logic [5:0] start_idx,
-        input logic [5:0] count
-    );
-        logic ok;
-        logic [31:0] val;
-        begin
-            ok = 1'b1;
-            val = 32'd0;
-            for (int i = 0; i < 12; i++) begin
-                if (i < int'(count)) begin
-                    if (cmd_buf[int'(start_idx) + i] >= "0" &&
-                        cmd_buf[int'(start_idx) + i] <= "9") begin
-                        val = (val * 32'd10) +
-                              {24'd0, cmd_buf[int'(start_idx) + i] - 8'h30};
-                    end else begin
-                        ok = 1'b0;
-                    end
-                end
-            end
-            parse_dec_at = {ok, val};
-        end
-    endfunction
-
     always_comb begin
         parsed_hex_a = parse_hex8_at(6'd2);
         parsed_hex_b = parse_hex8_at(6'd11);
-        parsed_dec = parse_dec_at(6'd2, (line_len > 6'd2) ? (line_len - 6'd2) : 6'd0);
+        parsed_dec = {rx_dec_ok && (rx_dec_count != 6'd0), rx_dec_accum};
 
         parsed_valid = 1'b0;
         parsed_opcode = OP_ERR;
@@ -1170,7 +1383,7 @@ module ecp5_icepi_zero_sdram_probe_top #(
             end else if (line_len == 6'd2 && cmd_buf[0] == "P" &&
                          (cmd_buf[1] == "+" || cmd_buf[1] == "-")) begin
                 parsed_valid = 1'b1;
-                parsed_opcode = OP_NOPLL;
+                parsed_opcode = (cmd_buf[1] == "+") ? OP_PINC : OP_PDEC;
             end else if (line_len == 6'd10 && cmd_buf[0] == "D" && cmd_buf[1] == " ") begin
                 if (parsed_hex_a[32]) begin
                     parsed_valid = 1'b1;
@@ -1188,14 +1401,14 @@ module ecp5_icepi_zero_sdram_probe_top #(
             end else if (line_len >= 6'd3 && line_len <= 6'd13 &&
                          cmd_buf[0] == "A" && cmd_buf[1] == " " && parsed_dec[32]) begin
                 parsed_valid = 1'b1;
-                parsed_opcode = OP_NOPLL;
+                parsed_opcode = OP_SWEEP;
                 parsed_arg = parsed_dec[31:0];
             end
         end
     end
 
     always_ff @(posedge clk) begin
-        if (rst_board) begin
+        if (probe_reset_clean) begin
             line_len <= 6'd0;
             line_overflow <= 1'b0;
             cmd_pending <= 1'b0;
@@ -1207,6 +1420,9 @@ module ecp5_icepi_zero_sdram_probe_top #(
             uart_err_active <= 1'b0;
             uart_err_pending <= 1'b0;
             uart_rx_error_clr <= 1'b0;
+            rx_dec_accum <= 32'd0;
+            rx_dec_count <= 6'd0;
+            rx_dec_ok <= 1'b1;
             for (int i = 0; i < MAX_CMD_LEN; i++) begin
                 cmd_buf[i] <= 8'h00;
             end
@@ -1230,6 +1446,9 @@ module ecp5_icepi_zero_sdram_probe_top #(
                     uart_rx_error_clr <= 1'b1;
                     line_len <= 6'd0;
                     line_overflow <= 1'b0;
+                    rx_dec_accum <= 32'd0;
+                    rx_dec_count <= 6'd0;
+                    rx_dec_ok <= 1'b1;
                 end
             end else begin
                 uart_err_active <= 1'b0;
@@ -1258,9 +1477,26 @@ module ecp5_icepi_zero_sdram_probe_top #(
                     end
                     line_len <= 6'd0;
                     line_overflow <= 1'b0;
+                    rx_dec_accum <= 32'd0;
+                    rx_dec_count <= 6'd0;
+                    rx_dec_ok <= 1'b1;
                 end else if (line_len < 6'(MAX_CMD_LEN)) begin
                     cmd_buf[int'(line_len)] <= uart_rx_data;
                     line_len <= line_len + 1'b1;
+                    if (line_len == 6'd0) begin
+                        rx_dec_accum <= 32'd0;
+                        rx_dec_count <= 6'd0;
+                        rx_dec_ok <= 1'b1;
+                    end else if (line_len >= 6'd2) begin
+                        if (uart_rx_data >= "0" && uart_rx_data <= "9") begin
+                            rx_dec_accum <=
+                                (rx_dec_accum << 3) + (rx_dec_accum << 1) +
+                                {24'd0, uart_rx_data - 8'h30};
+                            rx_dec_count <= rx_dec_count + 1'b1;
+                        end else begin
+                            rx_dec_ok <= 1'b0;
+                        end
+                    end
                 end else begin
                     line_overflow <= 1'b1;
                 end
@@ -1269,6 +1505,9 @@ module ecp5_icepi_zero_sdram_probe_top #(
             if (soft_reset_trigger) begin
                 line_len <= 6'd0;
                 line_overflow <= 1'b0;
+                rx_dec_accum <= 32'd0;
+                rx_dec_count <= 6'd0;
+                rx_dec_ok <= 1'b1;
             end
         end
     end
@@ -1306,7 +1545,9 @@ module ecp5_icepi_zero_sdram_probe_top #(
         C_D_READ_DONE,
         C_X_WAIT_IDLE,
         C_X_TRIGGER,
-        C_X_TRIGGER_WAIT
+        C_X_TRIGGER_WAIT,
+        C_PHASE_WAIT,
+        C_SWEEP_AFTER_SMOKE
     } cstate_t;
 
     cstate_t cstate;
@@ -1319,7 +1560,11 @@ module ecp5_icepi_zero_sdram_probe_top #(
     logic [31:0] phase_counter;
     logic [17:0] init_timer;
 
-    logic smoke_context;
+    localparam logic [1:0] SMOKE_CTX_BOOT  = 2'd0;
+    localparam logic [1:0] SMOKE_CTX_CMD   = 2'd1;
+    localparam logic [1:0] SMOKE_CTX_SWEEP = 2'd2;
+
+    logic [1:0] smoke_context;
     logic [2:0] smoke_phase;
     logic [5:0] smoke_idx;
     logic smoke_failed;
@@ -1348,6 +1593,72 @@ module ecp5_icepi_zero_sdram_probe_top #(
     logic [31:0] active_data;
     logic last_op_timeout;
     logic [31:0] last_op_rdata;
+
+    logic [31:0] sweep_remaining;
+    logic [31:0] sweep_pass_count;
+    logic [31:0] sweep_step_value;
+    logic phase_step_req;
+    logic phase_step_dir;
+    logic phase_step_done;
+    logic phase_sweep_flag;
+
+    localparam int unsigned PHASE_SETTLE_CYCLES = 32;
+    typedef enum logic [1:0] {
+        PHS_IDLE,
+        PHS_SETUP,
+        PHS_PULSE,
+        PHS_SETTLE
+    } phs_t;
+
+    phs_t phs_state;
+    logic [4:0] phs_wait;
+
+    always_ff @(posedge clk) begin
+        if (probe_rst) begin
+            phs_state <= PHS_IDLE;
+            phs_wait <= 5'd0;
+            pll_phasedir <= 1'b0;
+            pll_phasestep <= 1'b0;
+            pll_phaseloadreg <= 1'b0;
+            phase_step_done <= 1'b0;
+        end else begin
+            phase_step_done <= 1'b0;
+            case (phs_state)
+                PHS_IDLE: begin
+                    pll_phasestep <= 1'b0;
+                    pll_phaseloadreg <= 1'b0;
+                    if (phase_step_req) begin
+                        pll_phasedir <= phase_step_dir;
+                        phs_wait <= 5'd2;
+                        phs_state <= PHS_SETUP;
+                    end
+                end
+                PHS_SETUP: begin
+                    if (phs_wait == 5'd0) begin
+                        pll_phasestep <= 1'b1;
+                        phs_wait <= 5'd1;
+                        phs_state <= PHS_PULSE;
+                    end else begin
+                        phs_wait <= phs_wait - 1'b1;
+                    end
+                end
+                PHS_PULSE: begin
+                    pll_phasestep <= 1'b0;
+                    phs_wait <= 5'(PHASE_SETTLE_CYCLES);
+                    phs_state <= PHS_SETTLE;
+                end
+                PHS_SETTLE: begin
+                    if (phs_wait == 5'd0) begin
+                        phase_step_done <= 1'b1;
+                        phs_state <= PHS_IDLE;
+                    end else begin
+                        phs_wait <= phs_wait - 1'b1;
+                    end
+                end
+                default: phs_state <= PHS_IDLE;
+            endcase
+        end
+    end
 
     function automatic logic [23:0] boundary_addr(input logic [3:0] idx);
         begin
@@ -1499,9 +1810,11 @@ module ecp5_icepi_zero_sdram_probe_top #(
             init_status <= 1'b0;
             smoke_status <= 2'd0;
             lastfail_id <= 32'd0;
-            phase_counter <= 32'd0;
+            if (probe_reset_clean) begin
+                phase_counter <= 32'd0;
+            end
             init_timer <= 18'd0;
-            smoke_context <= 1'b0;
+            smoke_context <= SMOKE_CTX_BOOT;
             smoke_phase <= 3'd0;
             smoke_idx <= 6'd0;
             smoke_failed <= 1'b0;
@@ -1527,16 +1840,24 @@ module ecp5_icepi_zero_sdram_probe_top #(
             active_data <= 32'd0;
             last_op_timeout <= 1'b0;
             last_op_rdata <= 32'd0;
+            sweep_remaining <= 32'd0;
+            sweep_pass_count <= 32'd0;
+            sweep_step_value <= 32'd0;
+            phase_step_req <= 1'b0;
+            phase_step_dir <= 1'b0;
+            phase_sweep_flag <= 1'b0;
         end else begin
             r_start <= 1'b0;
             op_start <= 1'b0;
+            phase_step_req <= 1'b0;
             cmd_ack <= 1'b0;
             x_ack <= 1'b0;
             uart_err_ack <= 1'b0;
             soft_reset_trigger <= 1'b0;
 
             if (pending_x && cstate != C_X_WAIT_IDLE &&
-                cstate != C_X_TRIGGER && cstate != C_X_TRIGGER_WAIT) begin
+                cstate != C_X_TRIGGER && cstate != C_X_TRIGGER_WAIT &&
+                cstate != C_PHASE_WAIT) begin
                 x_ack <= 1'b1;
                 cstate <= C_X_WAIT_IDLE;
             end else begin
@@ -1566,7 +1887,7 @@ module ecp5_icepi_zero_sdram_probe_top #(
                     end
 
                     C_BOOT_AFTER_INIT_PASS: begin
-                        smoke_context <= 1'b0;
+                        smoke_context <= SMOKE_CTX_BOOT;
                         smoke_phase <= 3'd0;
                         smoke_idx <= 6'd0;
                         smoke_failed <= 1'b0;
@@ -1653,10 +1974,36 @@ module ecp5_icepi_zero_sdram_probe_top #(
                                         cstate <= C_OP_ISSUE;
                                     end
                                 end
-                                OP_NOPLL: begin
-                                    r_kind <= 5'(K_ERR_NOPLL);
-                                    report_return_state <= C_IDLE;
-                                    cstate <= C_RPT_SEND;
+                                OP_PINC, OP_PDEC: begin
+                                    if (PROBE_STAGE == 0) begin
+                                        r_kind <= 5'(K_ERR_NOPLL);
+                                        report_return_state <= C_IDLE;
+                                        cstate <= C_RPT_SEND;
+                                    end else begin
+                                        phase_sweep_flag <= 1'b0;
+                                        phase_step_dir <= (cmd_opcode == OP_PINC);
+                                        phase_step_req <= 1'b1;
+                                        cstate <= C_PHASE_WAIT;
+                                    end
+                                end
+                                OP_SWEEP: begin
+                                    if (PROBE_STAGE == 0) begin
+                                        r_kind <= 5'(K_ERR_NOPLL);
+                                        report_return_state <= C_IDLE;
+                                        cstate <= C_RPT_SEND;
+                                    end else if (cmd_arg == 32'd0) begin
+                                        r_kind <= 5'(K_SWEEP_DONE);
+                                        r_arg0 <= 32'd0;
+                                        report_return_state <= C_IDLE;
+                                        cstate <= C_RPT_SEND;
+                                    end else begin
+                                        sweep_remaining <= cmd_arg;
+                                        sweep_pass_count <= 32'd0;
+                                        phase_sweep_flag <= 1'b1;
+                                        phase_step_dir <= 1'b1;
+                                        phase_step_req <= 1'b1;
+                                        cstate <= C_PHASE_WAIT;
+                                    end
                                 end
                                 default: begin
                                     r_kind <= 5'(K_ERR_CMD);
@@ -1668,7 +2015,7 @@ module ecp5_icepi_zero_sdram_probe_top #(
                     end
 
                     C_S_CMD_START: begin
-                        smoke_context <= 1'b1;
+                        smoke_context <= SMOKE_CTX_CMD;
                         smoke_phase <= 3'd0;
                         smoke_idx <= 6'd0;
                         smoke_failed <= 1'b0;
@@ -1764,7 +2111,7 @@ module ecp5_icepi_zero_sdram_probe_top #(
                     end
 
                     C_SMOKE_FINISH: begin
-                        if (smoke_context == 1'b0) begin
+                        if (smoke_context == SMOKE_CTX_BOOT) begin
                             if (smoke_failed) begin
                                 smoke_status <= 2'd2;
                                 lastfail_id <= smoke_fail_id;
@@ -1780,7 +2127,7 @@ module ecp5_icepi_zero_sdram_probe_top #(
                                 r_kind <= 5'(K_SMOKE_PASS);
                                 report_return_state <= C_BOOT_READY_REPORT;
                             end
-                        end else begin
+                        end else if (smoke_context == SMOKE_CTX_CMD) begin
                             if (smoke_failed) begin
                                 smoke_status <= 2'd2;
                                 lastfail_id <= smoke_fail_id;
@@ -1795,6 +2142,18 @@ module ecp5_icepi_zero_sdram_probe_top #(
                                 r_kind <= 5'(K_TEST_S_PASS);
                             end
                             report_return_state <= C_IDLE;
+                        end else begin
+                            if (smoke_failed) begin
+                                smoke_status <= 2'd2;
+                                lastfail_id <= smoke_fail_id;
+                                r_kind <= 5'(K_SWEEP_FAIL);
+                            end else begin
+                                smoke_status <= 2'd1;
+                                sweep_pass_count <= sweep_pass_count + 1'b1;
+                                r_kind <= 5'(K_SWEEP_PASS);
+                            end
+                            r_arg0 <= sweep_step_value;
+                            report_return_state <= C_SWEEP_AFTER_SMOKE;
                         end
                         cstate <= C_RPT_SEND;
                     end
@@ -1987,6 +2346,51 @@ module ecp5_icepi_zero_sdram_probe_top #(
                         end
                         report_return_state <= C_IDLE;
                         cstate <= C_RPT_SEND;
+                    end
+
+                    C_PHASE_WAIT: begin
+                        if (phase_step_done) begin
+                            if (phase_step_dir) begin
+                                phase_counter <= phase_counter + 1'b1;
+                            end else begin
+                                phase_counter <= phase_counter - 1'b1;
+                            end
+                            if (phase_sweep_flag) begin
+                                sweep_step_value <=
+                                    phase_step_dir ?
+                                        (phase_counter + 1'b1) :
+                                        (phase_counter - 1'b1);
+                                smoke_context <= SMOKE_CTX_SWEEP;
+                                smoke_phase <= 3'd0;
+                                smoke_idx <= 6'd0;
+                                smoke_failed <= 1'b0;
+                                cstate <= C_SMOKE_DISPATCH;
+                            end else begin
+                                r_kind <= 5'(K_PHASE);
+                                r_arg0 <=
+                                    phase_step_dir ?
+                                        (phase_counter + 1'b1) :
+                                        (phase_counter - 1'b1);
+                                report_return_state <= C_IDLE;
+                                cstate <= C_RPT_SEND;
+                            end
+                        end
+                    end
+
+                    C_SWEEP_AFTER_SMOKE: begin
+                        if (sweep_remaining == 32'd1) begin
+                            phase_sweep_flag <= 1'b0;
+                            r_kind <= 5'(K_SWEEP_DONE);
+                            r_arg0 <= sweep_pass_count;
+                            report_return_state <= C_IDLE;
+                            cstate <= C_RPT_SEND;
+                        end else begin
+                            sweep_remaining <= sweep_remaining - 1'b1;
+                            phase_sweep_flag <= 1'b1;
+                            phase_step_dir <= 1'b1;
+                            phase_step_req <= 1'b1;
+                            cstate <= C_PHASE_WAIT;
+                        end
                     end
 
                     C_X_WAIT_IDLE: begin
