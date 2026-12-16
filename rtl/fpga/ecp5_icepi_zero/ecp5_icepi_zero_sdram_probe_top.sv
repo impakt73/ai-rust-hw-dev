@@ -989,83 +989,28 @@ module ecp5_icepi_zero_sdram_probe_top #(
     assign soft_reset_active = (soft_reset_counter != 17'd0);
     assign probe_rst = probe_reset_clean | soft_reset_active;
 
-    generate
-        if (PROBE_STAGE == 0) begin : gen_direct_clocking
-            assign ctrl_clk = clk;
-            assign sample_clk = SAMPLE_CLK_INVERTED ? ~clk : clk;
-            assign ctrl_rst = probe_rst;
-            assign probe_reset_clean = rst_board;
-
-            ODDRX1F sdram_clk_oddr (
-                .SCLK(clk),
-                .RST(probe_rst),
-                .D0(CHIP_CLK_INVERT ? 1'b1 : 1'b0),
-                .D1(CHIP_CLK_INVERT ? 1'b0 : 1'b1),
-                .Q(sdram_clk)
-            );
-        end else begin : gen_pll_clocking
-            logic [3:0] pll_clk_o;
-            logic pll_locked;
-            logic pll_locked_board_sync;
-            logic ctrl_rst_sync;
-
-            ff_sync #(
-                .STAGES(2),
-                .WIDTH(1)
-            ) pll_locked_sync_inst (
-                .clk(clk),
-                .rst(1'b0),
-                .din(pll_locked),
-                .dout(pll_locked_board_sync)
-            );
-
-            ecp5pll #(
-                .in_hz(50_000_000),
-                .out0_hz(100_000_000),
-                .out0_deg(0),
-                .out1_hz(100_000_000),
-                .out1_deg(CHIP_PHASE_DEG),
-                .out2_hz(100_000_000),
-                .out2_deg(SAMPLE_PHASE_DEG),
-                .out3_hz(0),
-                .dynamic_en(1)
-            ) pll_inst (
-                .clk_i(clk),
-                .clk_o(pll_clk_o),
-                .reset(1'b0),
-                .standby(1'b0),
-                .phasesel(2'd1),
-                .phasedir(pll_phasedir),
-                .phasestep(pll_phasestep),
-                .phaseloadreg(pll_phaseloadreg),
-                .locked(pll_locked)
-            );
-
-            assign ctrl_clk = pll_clk_o[0];
-            assign sample_clk =
-                SAMPLE_CLK_INVERTED ? ~pll_clk_o[2] : pll_clk_o[2];
-            assign probe_reset_clean = rst_board | ~pll_locked_board_sync;
-            ff_sync #(
-                .STAGES(2),
-                .WIDTH(1),
-                .RESET_VALUE(1'b1)
-            ) ctrl_rst_sync_inst (
-                .clk(ctrl_clk),
-                .rst(probe_rst),
-                .din(1'b0),
-                .dout(ctrl_rst_sync)
-            );
-            assign ctrl_rst = ctrl_rst_sync;
-
-            ODDRX1F sdram_clk_oddr (
-                .SCLK(pll_clk_o[1]),
-                .RST(probe_rst),
-                .D0(CHIP_CLK_INVERT ? 1'b0 : 1'b1),
-                .D1(CHIP_CLK_INVERT ? 1'b1 : 1'b0),
-                .Q(sdram_clk)
-            );
-        end
-    endgenerate
+    ecp5_icepi_zero_sdram_clocking #(
+        .USE_PLL(PROBE_STAGE != 0),
+        .CHIP_CLK_INVERT(CHIP_CLK_INVERT),
+        .SAMPLE_CLK_INVERTED(SAMPLE_CLK_INVERTED),
+        .CHIP_PHASE_DEG(CHIP_PHASE_DEG),
+        .SAMPLE_PHASE_DEG(SAMPLE_PHASE_DEG),
+        .DYNAMIC_PHASE_EN(PROBE_STAGE != 0)
+    ) clocking_inst (
+        .clk(clk),
+        .rst_board(rst_board),
+        .soft_rst(soft_reset_active),
+        .phasesel(2'd1),
+        .phasedir(pll_phasedir),
+        .phasestep(pll_phasestep),
+        .phaseloadreg(pll_phaseloadreg),
+        .ctrl_clk(ctrl_clk),
+        .sample_clk(sample_clk),
+        .sdram_clk(sdram_clk),
+        .ctrl_rst(ctrl_rst),
+        .reset_clean(probe_reset_clean),
+        .pll_locked_out()
+    );
 
     always_ff @(posedge clk) begin
         if (probe_reset_clean) begin

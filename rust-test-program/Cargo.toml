@@ -131,3 +131,8 @@ test = false
 name = "test_pocket_demo"
 path = "src/test_pocket_demo.rs"
 test = false
+
+[[bin]]
+name = "test_sdram"
+path = "src/test_sdram.rs"
+test = false
