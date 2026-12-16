@@ -56,6 +56,41 @@ sudo make program
 sudo openFPGALoader -b icepi-zero -m build/ecp5_icepi_zero/riscv_fpga.bit
 ```
 
+#### Temporary newer openFPGALoader workaround
+
+The distro package currently installed in the development container
+(`openFPGALoader 0.13.1`) does not include the `icepi-zero` board definition.
+Until the container image is rebuilt with a newer upstream release, use the
+upstream nightly tarball:
+
+```bash
+mkdir -p /tmp/ofg_new
+curl -L -o /tmp/ofg_nightly.tgz \
+  https://github.com/trabucayre/openFPGALoader/releases/download/nightly/ubtuntu24.04-openFPGALoader.tgz
+tar -xzf /tmp/ofg_nightly.tgz -C /tmp/ofg_new
+
+cd rtl/fpga
+make program OPENFPGALOADER=/tmp/ofg_new/usr/local/bin/openFPGALoader
+```
+
+This has been verified with the iCE Pi Zero FT231X USB converter:
+`openFPGALoader --scan-usb` lists the device, and `make program` loads the
+SRAM image successfully. The `/tmp` extraction is not persistent across
+container restarts, so rerun the download/extract steps after a restart.
+
+Required container USB setup for the workaround:
+
+- Map `/dev/bus/usb` (the whole directory, not only the current
+  `/dev/bus/usb/002/002` node) and allow USB device major `189`.
+- The mapped FT231X node (`0403:6015`) must be writable by the container user.
+  In this environment the VM host udev rule sets mode `0666` for FT231X
+  devices, so no container root privileges are needed.
+- `/dev/ttyUSB0` is still needed separately for `fpga-host` serial
+  communication; it is not sufficient for JTAG programming.
+
+The nightly tarball is a temporary workaround; replace it with a pinned
+upstream source build in the container image when convenient.
+
 ## Standardized FPGA stats
 
 Use the stats flow when you need concise utilization and max-frequency data for a supported target with stats support.
