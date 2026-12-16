@@ -157,6 +157,12 @@ FPGA_SOURCES = \
 	common/fpga_common_top.sv \
 	$(FPGA_DIR)/$(FPGA_DIR)_top.sv
 
+ifeq ($(TARGET),ecp5_icepi_zero)
+FPGA_SOURCES += \
+	$(FPGA_DIR)/ecp5_pll.sv \
+	$(FPGA_DIR)/ecp5_icepi_zero_sdram_clocking.sv
+endif
+
 ALL_SOURCES = $(RTL_SOURCES) $(FPGA_SOURCES)
 POCKET_PROJECT_FILES = $(sort $(shell find $(FPGA_DIR)/src/fpga -type f)) $(QUARTUS_TCL)
 POCKET_PACKAGE_INFO = $(BUILD_DIR)/pocket-package-path.txt
