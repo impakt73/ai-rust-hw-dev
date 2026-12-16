@@ -4,6 +4,7 @@ module sdram_controller #(
     parameter int unsigned CONTROLLER_CLK_FREQ_HZ = 133_000_000,
     parameter int unsigned CAS_LATENCY = 3,
     parameter int unsigned EXTRA_READ_LATENCY_CYCLES = 0,
+    parameter int unsigned BASE_READ_CAPTURE_STAGES = 0,
     parameter int unsigned INIT_DELAY_US = 200,
     parameter int unsigned BANK_ADDR_BITS = 2,
     parameter int unsigned ROW_ADDR_BITS = 13,
@@ -119,11 +120,13 @@ module sdram_controller #(
 
     localparam int unsigned COL_HALFWORD_BITS = COL_WORD_BITS + 1;
     // Stage 0 is asserted in the same controller cycle as the READ command, and
-    // the SDRAM/sample clock crossing adds three more controller cycles before the
+    // the SDRAM/sample clock crossing adds two more controller cycles before the
     // controller-side consume point can safely use the captured data.
-    localparam int unsigned BASE_READ_CAPTURE_STAGES = max_u(2, CAS_LATENCY + 4);
+    localparam int unsigned AUTO_BASE_READ_CAPTURE_STAGES = max_u(2, CAS_LATENCY + 2);
+    localparam int unsigned EFFECTIVE_BASE_READ_CAPTURE_STAGES =
+        (BASE_READ_CAPTURE_STAGES == 0) ? AUTO_BASE_READ_CAPTURE_STAGES : BASE_READ_CAPTURE_STAGES;
     localparam int unsigned READ_COMPLETION_STAGES =
-        BASE_READ_CAPTURE_STAGES + EXTRA_READ_LATENCY_CYCLES;
+        max_u(2, EFFECTIVE_BASE_READ_CAPTURE_STAGES + EXTRA_READ_LATENCY_CYCLES);
     localparam int unsigned TRP_CYCLES = max_u(2, ns_to_cycles_ceil(18));
     localparam int unsigned TRCD_CYCLES = max_u(2, ns_to_cycles_ceil(18));
     localparam int unsigned TRFC_CYCLES = max_u(2, ns_to_cycles_ceil(80));

@@ -811,6 +811,7 @@ module ecp5_icepi_zero_sdram_probe_top #(
     parameter bit CHIP_CLK_INVERT = 1'b0,
     parameter bit SAMPLE_CLK_INVERTED = 1'b0,
     parameter int unsigned EXTRA_READ_LATENCY_CYCLES = 0,
+    parameter int unsigned BASE_READ_CAPTURE_STAGES = 0,
     parameter int unsigned CAS_LATENCY = 3,
     parameter int unsigned BAUD_RATE = 115_200
 ) (
@@ -1005,6 +1006,7 @@ module ecp5_icepi_zero_sdram_probe_top #(
         .CONTROLLER_CLK_FREQ_HZ(50_000_000),
         .CAS_LATENCY(CAS_LATENCY),
         .EXTRA_READ_LATENCY_CYCLES(EXTRA_READ_LATENCY_CYCLES),
+        .BASE_READ_CAPTURE_STAGES(BASE_READ_CAPTURE_STAGES),
         .INIT_DELAY_US(200),
         .BANK_ADDR_BITS(2),
         .ROW_ADDR_BITS(13),
