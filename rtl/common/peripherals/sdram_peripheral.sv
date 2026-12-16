@@ -28,6 +28,8 @@ module sdram_peripheral #(
 
     typedef enum logic [3:0] {
         S_IDLE,
+        S_DECODE_1,
+        S_DECODE_2,
         S_READ_CMD,
         S_READ_WAIT_BUSY,
         S_READ_WAIT_DONE,
@@ -67,6 +69,7 @@ module sdram_peripheral #(
     logic        req_we_reg;
     logic [1:0]  req_size_reg;
     logic        req_split_reg;
+    logic        req_in_range_reg;
     logic [WORD_ADDR_WIDTH-1:0] req_word_base_addr_reg;
 
     logic        read_second_word_pending_reg;
@@ -81,14 +84,13 @@ module sdram_peripheral #(
     logic [31:0] response_data;
     logic        response_pending;
 
-    logic        incoming_addr_ge_base;
-    logic [31:0] incoming_byte_offset;
-    logic [31:0] incoming_word_byte_offset;
-    logic [2:0]  incoming_access_bytes;
-    logic        incoming_split;
-    logic [32:0] incoming_last_offset_ext;
-    logic        incoming_in_range;
-    logic [WORD_ADDR_WIDTH-1:0] incoming_word_base_addr;
+    logic [31:0] req_decode_max_start_addr;
+    logic [2:0]  req_decode_access_bytes;
+    logic        req_decode_addr_ge_base;
+    logic        req_decode_addr_le_max;
+    logic        req_decode_split;
+    logic        req_decode_in_range;
+    logic [WORD_ADDR_WIDTH-1:0] req_decode_word_base_addr;
 
     logic [1:0]  req_offset;
     logic [63:0] req_read_concat;
@@ -178,19 +180,28 @@ module sdram_peripheral #(
     assign periph_mem_a_handshake = periph_mem_a_valid && periph_mem_a_ready;
     assign periph_mem_d_handshake = periph_mem_d_valid && periph_mem_d_ready;
 
-    assign incoming_addr_ge_base = periph_mem_a_addr >= BASE_ADDR;
-    assign incoming_byte_offset = periph_mem_a_addr - BASE_ADDR;
-    assign incoming_word_byte_offset = {incoming_byte_offset[31:2], 2'b00};
-    assign incoming_access_bytes = access_byte_count(periph_mem_a_size);
-    assign incoming_split =
-        ({1'b0, periph_mem_a_addr[1:0]} + {1'b0, incoming_access_bytes}) > 4'd4;
-    assign incoming_last_offset_ext =
-        {1'b0, incoming_byte_offset} + {30'd0, incoming_access_bytes} - 33'd1;
-    assign incoming_in_range =
-        (incoming_access_bytes != 3'd0)
-        && incoming_addr_ge_base
-        && (incoming_last_offset_ext < {1'b0, ADDR_SIZE});
-    assign incoming_word_base_addr = incoming_word_byte_offset[WORD_ADDR_WIDTH+1:2];
+    assign req_decode_access_bytes = access_byte_count(req_size_reg);
+    assign req_decode_addr_ge_base = req_addr_reg >= BASE_ADDR;
+    always_comb begin
+        case (req_size_reg)
+            2'b00: req_decode_max_start_addr = LAST_ADDR;
+            2'b01: req_decode_max_start_addr = LAST_ADDR - 32'd1;
+            2'b10: req_decode_max_start_addr = LAST_ADDR - 32'd3;
+            default: req_decode_max_start_addr = 32'd0;
+        endcase
+    end
+    assign req_decode_addr_le_max = req_addr_reg <= req_decode_max_start_addr;
+    assign req_decode_in_range =
+        (req_size_reg != 2'b11)
+        && req_decode_addr_ge_base
+        && req_decode_addr_le_max;
+    assign req_decode_split =
+        ({1'b0, req_addr_reg[1:0]} + {1'b0, req_decode_access_bytes}) > 4'd4;
+    // BASE_ADDR is 32-bit aligned, so bits [1:0] never borrow into the word
+    // index. Subtract the base word index directly instead of a full 32-bit
+    // byte-offset adder chain.
+    assign req_decode_word_base_addr =
+        req_addr_reg[WORD_ADDR_WIDTH+1:2] - BASE_ADDR[WORD_ADDR_WIDTH+1:2];
 
     assign req_offset = req_addr_reg[1:0];
     assign req_read_concat = {read_word1_reg, read_word0_reg};
@@ -302,25 +313,33 @@ module sdram_peripheral #(
                         req_wdata_reg <= periph_mem_a_wdata;
                         req_we_reg <= periph_mem_a_we;
                         req_size_reg <= periph_mem_a_size;
-                        req_split_reg <= incoming_split;
-                        req_word_base_addr_reg <= incoming_word_base_addr;
                         read_second_word_pending_reg <= 1'b0;
                         write_second_word_pending_reg <= 1'b0;
                         active_write_word_is_second_reg <= 1'b0;
+                        state <= S_DECODE_1;
+                    end
+                end
 
-                        if (!incoming_in_range) begin
-                            response_data <= 32'h0000_0000;
-                            response_pending <= 1'b1;
-                            state <= S_RESPOND;
-                        end else if (periph_mem_a_we
-                                     && (periph_mem_a_size == 2'b10)
-                                     && (periph_mem_a_addr[1:0] == 2'b00)) begin
-                            write_word0_reg <= periph_mem_a_wdata;
-                            write_word1_reg <= 32'h0000_0000;
-                            state <= S_WRITE_CMD;
-                        end else begin
-                            state <= S_READ_CMD;
-                        end
+                S_DECODE_1: begin
+                    req_split_reg <= req_decode_split;
+                    req_in_range_reg <= req_decode_in_range;
+                    req_word_base_addr_reg <= req_decode_word_base_addr;
+                    state <= S_DECODE_2;
+                end
+
+                S_DECODE_2: begin
+                    if (!req_in_range_reg) begin
+                        response_data <= 32'h0000_0000;
+                        response_pending <= 1'b1;
+                        state <= S_RESPOND;
+                    end else if (req_we_reg
+                                 && (req_size_reg == 2'b10)
+                                 && (req_addr_reg[1:0] == 2'b00)) begin
+                        write_word0_reg <= req_wdata_reg;
+                        write_word1_reg <= 32'h0000_0000;
+                        state <= S_WRITE_CMD;
+                    end else begin
+                        state <= S_READ_CMD;
                     end
                 end
 

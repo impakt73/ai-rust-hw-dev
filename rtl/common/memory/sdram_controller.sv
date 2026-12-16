@@ -4,7 +4,17 @@ module sdram_controller #(
     parameter int unsigned CONTROLLER_CLK_FREQ_HZ = 133_000_000,
     parameter int unsigned CAS_LATENCY = 3,
     parameter int unsigned EXTRA_READ_LATENCY_CYCLES = 0,
-    parameter int unsigned INIT_DELAY_US = 200
+    parameter int unsigned BASE_READ_CAPTURE_STAGES = 0,
+    parameter int unsigned INIT_DELAY_US = 200,
+    parameter int unsigned BANK_ADDR_BITS = 2,
+    parameter int unsigned ROW_ADDR_BITS = 13,
+    parameter int unsigned COL_WORD_BITS = 9,
+    parameter bit USE_EXTENDED_MODE_REG = 1'b1,
+    parameter int unsigned INIT_REFRESH_COUNT = 2,
+    parameter bit INIT_DQM_HIGH = 1'b1,
+    parameter bit AUTO_PRECHARGE_LAST = 1'b1,
+    parameter int unsigned T_RAS_NS = 42,
+    parameter int unsigned T_RC_NS = 60
 ) (
     input  wire logic        controller_clk,
     input  wire logic        sample_clk,
@@ -32,10 +42,8 @@ module sdram_controller #(
         ST_INIT_WAIT,
         ST_INIT_CKE,
         ST_INIT_PRECHARGE_WAIT,
-        ST_INIT_REFRESH_0,
-        ST_INIT_REFRESH_0_WAIT,
-        ST_INIT_REFRESH_1,
-        ST_INIT_REFRESH_1_WAIT,
+        ST_INIT_REFRESH,
+        ST_INIT_REFRESH_WAIT,
         ST_INIT_MR,
         ST_INIT_MR_WAIT,
         ST_INIT_EMR,
@@ -110,20 +118,31 @@ module sdram_controller #(
         end
     endfunction
 
+    localparam int unsigned COL_HALFWORD_BITS = COL_WORD_BITS + 1;
     // Stage 0 is asserted in the same controller cycle as the READ command, and
-    // the SDRAM/sample clock crossing adds three more controller cycles before the
+    // the SDRAM/sample clock crossing adds two more controller cycles before the
     // controller-side consume point can safely use the captured data.
-    localparam int unsigned BASE_READ_CAPTURE_STAGES = max_u(2, CAS_LATENCY + 4);
+    localparam int unsigned AUTO_BASE_READ_CAPTURE_STAGES = max_u(2, CAS_LATENCY + 2);
+    localparam int unsigned EFFECTIVE_BASE_READ_CAPTURE_STAGES =
+        (BASE_READ_CAPTURE_STAGES == 0) ? AUTO_BASE_READ_CAPTURE_STAGES : BASE_READ_CAPTURE_STAGES;
     localparam int unsigned READ_COMPLETION_STAGES =
-        BASE_READ_CAPTURE_STAGES + EXTRA_READ_LATENCY_CYCLES;
+        max_u(2, EFFECTIVE_BASE_READ_CAPTURE_STAGES + EXTRA_READ_LATENCY_CYCLES);
     localparam int unsigned TRP_CYCLES = max_u(2, ns_to_cycles_ceil(18));
     localparam int unsigned TRCD_CYCLES = max_u(2, ns_to_cycles_ceil(18));
     localparam int unsigned TRFC_CYCLES = max_u(2, ns_to_cycles_ceil(80));
     localparam int unsigned TMRD_CYCLES = 2;
     localparam int unsigned TWR_CYCLES = max_u(2, ns_to_cycles_ceil(15));
+    localparam int unsigned TRAS_CYCLES = max_u(2, ns_to_cycles_ceil(T_RAS_NS));
+    localparam int unsigned TRC_CYCLES = max_u(TRAS_CYCLES, ns_to_cycles_ceil(T_RC_NS));
+    localparam int unsigned ACT_TO_CMD_CYCLES =
+        max_u(TRCD_CYCLES, max_u(2, TRAS_CYCLES - 2));
+    localparam int unsigned ACT_GUARD_CYCLES = max_u(TRC_CYCLES, TRAS_CYCLES + TRP_CYCLES);
+    localparam int unsigned ACT_GUARD_WIDTH = (ACT_GUARD_CYCLES <= 1) ? 1 : $clog2(ACT_GUARD_CYCLES);
     localparam int unsigned READ_RECOVERY_CYCLES = max_u(2, TRP_CYCLES + 1);
     localparam int unsigned WRITE_RECOVERY_CYCLES = max_u(4, TWR_CYCLES + TRP_CYCLES + 1);
     localparam int unsigned INIT_DELAY_CYCLES = max_u(2, us_to_cycles_ceil(INIT_DELAY_US));
+    localparam int unsigned INIT_REFRESH_COUNT_WIDTH =
+        (INIT_REFRESH_COUNT <= 1) ? 1 : $clog2(INIT_REFRESH_COUNT);
     localparam int unsigned REFRESH_MAX_CYCLES = max_u(2, ns_to_cycles_floor(7_813));
     localparam int unsigned REFRESH_SLIP_CYCLES =
         max_u(
@@ -135,7 +154,10 @@ module sdram_controller #(
     localparam int unsigned TIMER_MAX_CYCLES =
         max_u(
             max_u(INIT_DELAY_CYCLES, TRFC_CYCLES),
-            max_u(WRITE_RECOVERY_CYCLES, REFRESH_INTERVAL_CYCLES)
+            max_u(
+                max_u(WRITE_RECOVERY_CYCLES, REFRESH_INTERVAL_CYCLES),
+                max_u(READ_RECOVERY_CYCLES, ACT_GUARD_CYCLES)
+            )
         );
     localparam int unsigned TIMER_WIDTH = (TIMER_MAX_CYCLES <= 1) ? 1 : $clog2(TIMER_MAX_CYCLES);
 
@@ -151,10 +173,13 @@ module sdram_controller #(
     logic [23:0]             req_word_addr;
     logic [31:0]             req_word_data;
     logic                    req_pending;
-    logic [9:0]              req_col_halfword;
-    logic [9:0]              req_col_halfword_next;
-    logic [12:0]             req_row;
-    logic [1:0]              req_bank;
+    logic [COL_WORD_BITS-1:0] req_col_word;
+    logic [COL_HALFWORD_BITS-1:0] req_col_halfword;
+    logic [COL_HALFWORD_BITS-1:0] req_col_halfword_next;
+    logic [ROW_ADDR_BITS-1:0] req_row;
+    logic [BANK_ADDR_BITS-1:0] req_bank;
+    logic [INIT_REFRESH_COUNT_WIDTH-1:0] init_refresh_counter;
+    logic [ACT_GUARD_WIDTH-1:0] act_guard_counter;
     logic [READ_COMPLETION_STAGES-1:0] read_capture_valid_pipe;
     logic [READ_COMPLETION_STAGES-1:0] read_capture_low_pipe;
     logic [READ_COMPLETION_STAGES-1:0] read_capture_last_pipe;
@@ -179,11 +204,25 @@ module sdram_controller #(
     assign phy_dqm = phy_dqm_reg;
     assign phy_dq = phy_dq_oe_reg ? phy_dq_out_reg : 16'hZZZZ;
 
+    function automatic logic [12:0] build_col_phy_a(
+        input logic [COL_HALFWORD_BITS-1:0] col,
+        input logic auto_precharge
+    );
+        logic [12:0] a;
+        begin
+            a = 13'd0;
+            a[COL_HALFWORD_BITS-1:0] = col;
+            a[10] = auto_precharge;
+            build_col_phy_a = a;
+        end
+    endfunction
+
     always_comb begin
-        req_bank = req_word_addr[23:22];
-        req_row = req_word_addr[21:9];
-        req_col_halfword = {req_word_addr[8:0], 1'b0};
-        req_col_halfword_next = req_col_halfword + 10'd1;
+        req_col_word = req_word_addr[COL_WORD_BITS-1:0];
+        req_col_halfword = {req_col_word, 1'b0};
+        req_col_halfword_next = req_col_halfword + COL_HALFWORD_BITS'(1);
+        req_row = req_word_addr[COL_WORD_BITS +: ROW_ADDR_BITS];
+        req_bank = req_word_addr[COL_WORD_BITS+ROW_ADDR_BITS +: BANK_ADDR_BITS];
     end
 
     always_ff @(posedge sample_clk) begin
@@ -200,6 +239,8 @@ module sdram_controller #(
             req_word_addr <= '0;
             req_word_data <= '0;
             req_pending <= 1'b0;
+            init_refresh_counter <= '0;
+            act_guard_counter <= '0;
             read_capture_valid_pipe <= '0;
             read_capture_low_pipe <= '0;
             read_capture_last_pipe <= '0;
@@ -208,7 +249,7 @@ module sdram_controller #(
             phy_cke_reg <= 1'b0;
             phy_ba_reg <= 2'b00;
             phy_a_reg <= 13'h0000;
-            phy_dqm_reg <= 2'b00;
+            phy_dqm_reg <= INIT_DQM_HIGH ? 2'b11 : 2'b00;
             phy_dq_oe_reg <= 1'b0;
             phy_dq_out_reg <= 16'h0000;
             word_q <= 32'h0000_0000;
@@ -239,6 +280,10 @@ module sdram_controller #(
                 refresh_counter <= refresh_counter + 1'b1;
             end
 
+            if (act_guard_counter != '0) begin
+                act_guard_counter <= act_guard_counter - 1'b1;
+            end
+
             if (!req_pending && (word_rd || word_wr)) begin
                 req_is_write <= word_wr;
                 req_word_addr <= word_addr;
@@ -249,6 +294,7 @@ module sdram_controller #(
             case (state)
                 ST_RESET: begin
                     phy_cke_reg <= 1'b0;
+                    phy_dqm_reg <= INIT_DQM_HIGH ? 2'b11 : 2'b00;
                     word_busy <= 1'b1;
                     wait_counter <= TIMER_WIDTH'(INIT_DELAY_CYCLES - 1);
                     state <= ST_INIT_WAIT;
@@ -256,6 +302,7 @@ module sdram_controller #(
 
                 ST_INIT_WAIT: begin
                     word_busy <= 1'b1;
+                    phy_dqm_reg <= INIT_DQM_HIGH ? 2'b11 : 2'b00;
                     if (wait_counter == '0) begin
                         phy_cke_reg <= 1'b1;
                         wait_counter <= '0;
@@ -280,39 +327,30 @@ module sdram_controller #(
                 ST_INIT_PRECHARGE_WAIT: begin
                     word_busy <= 1'b1;
                     if (wait_counter == '0) begin
-                        state <= ST_INIT_REFRESH_0;
+                        init_refresh_counter <= '0;
+                        state <= ST_INIT_REFRESH;
                     end else begin
                         wait_counter <= wait_counter - 1'b1;
                     end
                 end
 
-                ST_INIT_REFRESH_0: begin
+                ST_INIT_REFRESH: begin
                     word_busy <= 1'b1;
                     phy_cmd_reg <= CMD_AUTOREF;
                     wait_counter <= TIMER_WIDTH'(TRFC_CYCLES - 1);
-                    state <= ST_INIT_REFRESH_0_WAIT;
+                    state <= ST_INIT_REFRESH_WAIT;
                 end
 
-                ST_INIT_REFRESH_0_WAIT: begin
+                ST_INIT_REFRESH_WAIT: begin
                     word_busy <= 1'b1;
                     if (wait_counter == '0) begin
-                        state <= ST_INIT_REFRESH_1;
-                    end else begin
-                        wait_counter <= wait_counter - 1'b1;
-                    end
-                end
-
-                ST_INIT_REFRESH_1: begin
-                    word_busy <= 1'b1;
-                    phy_cmd_reg <= CMD_AUTOREF;
-                    wait_counter <= TIMER_WIDTH'(TRFC_CYCLES - 1);
-                    state <= ST_INIT_REFRESH_1_WAIT;
-                end
-
-                ST_INIT_REFRESH_1_WAIT: begin
-                    word_busy <= 1'b1;
-                    if (wait_counter == '0) begin
-                        state <= ST_INIT_MR;
+                        if (init_refresh_counter ==
+                            INIT_REFRESH_COUNT_WIDTH'(INIT_REFRESH_COUNT - 1)) begin
+                            state <= ST_INIT_MR;
+                        end else begin
+                            init_refresh_counter <= init_refresh_counter + 1'b1;
+                            state <= ST_INIT_REFRESH;
+                        end
                     end else begin
                         wait_counter <= wait_counter - 1'b1;
                     end
@@ -330,7 +368,13 @@ module sdram_controller #(
                 ST_INIT_MR_WAIT: begin
                     word_busy <= 1'b1;
                     if (wait_counter == '0) begin
-                        state <= ST_INIT_EMR;
+                        if (USE_EXTENDED_MODE_REG) begin
+                            state <= ST_INIT_EMR;
+                        end else begin
+                            refresh_pending <= 1'b0;
+                            word_busy <= 1'b0;
+                            state <= ST_IDLE;
+                        end
                     end else begin
                         wait_counter <= wait_counter - 1'b1;
                     end
@@ -357,28 +401,29 @@ module sdram_controller #(
                 end
 
                 ST_IDLE: begin
-                    word_busy <= req_pending;
-                    if (refresh_pending) begin
-                        word_busy <= 1'b1;
-                        state <= ST_REFRESH;
-                    end else if (req_pending) begin
-                        req_pending <= 1'b0;
-                        word_busy <= 1'b1;
-                        state <= ST_ACTIVATE;
+                    word_busy <= req_pending || word_rd || word_wr;
+                    if (act_guard_counter == '0) begin
+                        if (refresh_pending) begin
+                            state <= ST_REFRESH;
+                        end else if (req_pending) begin
+                            req_pending <= 1'b0;
+                            word_busy <= 1'b1;
+                            state <= ST_ACTIVATE;
+                        end
                     end
                 end
 
                 ST_REFRESH: begin
                     phy_cmd_reg <= CMD_AUTOREF;
                     refresh_pending <= 1'b0;
+                    word_busy <= req_pending || word_rd || word_wr;
                     wait_counter <= TIMER_WIDTH'(TRFC_CYCLES - 1);
                     state <= ST_REFRESH_WAIT;
                 end
 
                 ST_REFRESH_WAIT: begin
-                    word_busy <= 1'b1;
+                    word_busy <= req_pending || word_rd || word_wr;
                     if (wait_counter == '0) begin
-                        word_busy <= 1'b0;
                         state <= ST_IDLE;
                     end else begin
                         wait_counter <= wait_counter - 1'b1;
@@ -387,9 +432,10 @@ module sdram_controller #(
 
                 ST_ACTIVATE: begin
                     phy_cmd_reg <= CMD_ACT;
-                    phy_ba_reg <= req_bank;
-                    phy_a_reg <= req_row;
-                    wait_counter <= TIMER_WIDTH'(TRCD_CYCLES - 1);
+                    phy_ba_reg <= 2'(req_bank);
+                    phy_a_reg <= 13'(req_row);
+                    act_guard_counter <= ACT_GUARD_WIDTH'(ACT_GUARD_CYCLES - 1);
+                    wait_counter <= TIMER_WIDTH'(ACT_TO_CMD_CYCLES - 1);
                     state <= ST_ACTIVATE_WAIT;
                 end
 
@@ -409,8 +455,8 @@ module sdram_controller #(
                 ST_READ_CMD_0: begin
                     word_busy <= 1'b1;
                     phy_cmd_reg <= CMD_READ;
-                    phy_ba_reg <= req_bank;
-                    phy_a_reg <= {2'b00, 1'b0, req_col_halfword};
+                    phy_ba_reg <= 2'(req_bank);
+                    phy_a_reg <= build_col_phy_a(req_col_halfword, 1'b0);
                     read_capture_valid_pipe[0] <= 1'b1;
                     read_capture_low_pipe[0] <= 1'b0;
                     read_capture_last_pipe[0] <= 1'b0;
@@ -420,8 +466,8 @@ module sdram_controller #(
                 ST_READ_CMD_1: begin
                     word_busy <= 1'b1;
                     phy_cmd_reg <= CMD_READ;
-                    phy_ba_reg <= req_bank;
-                    phy_a_reg <= {2'b00, 1'b1, req_col_halfword_next};
+                    phy_ba_reg <= 2'(req_bank);
+                    phy_a_reg <= build_col_phy_a(req_col_halfword_next, AUTO_PRECHARGE_LAST);
                     read_capture_valid_pipe[0] <= 1'b1;
                     read_capture_low_pipe[0] <= 1'b1;
                     read_capture_last_pipe[0] <= 1'b1;
@@ -456,8 +502,8 @@ module sdram_controller #(
                 ST_WRITE_CMD_0: begin
                     word_busy <= 1'b1;
                     phy_cmd_reg <= CMD_WRITE;
-                    phy_ba_reg <= req_bank;
-                    phy_a_reg <= {2'b00, 1'b0, req_col_halfword};
+                    phy_ba_reg <= 2'(req_bank);
+                    phy_a_reg <= build_col_phy_a(req_col_halfword, 1'b0);
                     phy_dq_oe_reg <= 1'b1;
                     phy_dq_out_reg <= req_word_data[31:16];
                     state <= ST_WRITE_CMD_1;
@@ -466,8 +512,8 @@ module sdram_controller #(
                 ST_WRITE_CMD_1: begin
                     word_busy <= 1'b1;
                     phy_cmd_reg <= CMD_WRITE;
-                    phy_ba_reg <= req_bank;
-                    phy_a_reg <= {2'b00, 1'b1, req_col_halfword_next};
+                    phy_ba_reg <= 2'(req_bank);
+                    phy_a_reg <= build_col_phy_a(req_col_halfword_next, AUTO_PRECHARGE_LAST);
                     phy_dq_oe_reg <= 1'b1;
                     phy_dq_out_reg <= req_word_data[15:0];
                     wait_counter <= TIMER_WIDTH'(WRITE_RECOVERY_CYCLES - 1);

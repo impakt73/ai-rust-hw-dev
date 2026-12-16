@@ -262,6 +262,18 @@ pub struct SdramControllerExtraLatencyTestWrapper;
 pub struct SdramController100MhzTestWrapper;
 
 #[verilog(
+    src = "../rtl/common/wrappers/sdram_controller_test_wrapper.sv",
+    name = "sdram_controller_w9825_test_wrapper"
+)]
+pub struct SdramControllerW9825TestWrapper;
+
+#[verilog(
+    src = "../rtl/common/wrappers/sdram_controller_test_wrapper.sv",
+    name = "sdram_controller_no_precharge_test_wrapper"
+)]
+pub struct SdramControllerNoPrechargeTestWrapper;
+
+#[verilog(
     src = "../rtl/common/wrappers/apf_bus_bridge_test_wrapper.sv",
     name = "apf_bus_bridge_test_wrapper"
 )]
