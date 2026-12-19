@@ -5,6 +5,7 @@
 //! view, command shell, and dynamic device connection management.
 
 mod app;
+mod headless;
 mod shell;
 mod ui;
 
@@ -38,7 +39,7 @@ struct Args {
 const SIM_TRACE_CALLBACK: device_runtime::SimInstructionTraceCallback =
     |trace| log::info!("SIM TRACE: {}", trace);
 
-#[derive(Subcommand)]
+#[derive(Debug, Subcommand)]
 enum RuntimeArgs {
     /// Connect to an FPGA over a serial link
     Fpga {
@@ -62,11 +63,47 @@ enum RuntimeArgs {
         #[arg(long, default_value_t = 0)]
         memory_latency_cycles: u32,
     },
+    /// Run an ELF on an FPGA without the interactive TUI
+    Run {
+        /// Path to the device (e.g., /dev/ttyUSB0)
+        #[arg(short = 'd', long)]
+        device: PathBuf,
+
+        /// Baud rate for device communication
+        #[arg(short, long, default_value_t = 1_000_000, value_parser = clap::value_parser!(u32).range(1..))]
+        baud: u32,
+
+        /// Path to the RISC-V ELF executable to load and run
+        #[arg(short, long)]
+        elf: PathBuf,
+
+        /// Timeout in seconds waiting for CPU halt or tohost termination
+        #[arg(long, default_value_t = 60, value_parser = clap::value_parser!(u64).range(1..))]
+        timeout: u64,
+    },
 }
 
 fn main() -> io::Result<()> {
     // Parse CLI arguments
     let args = Args::parse();
+
+    // Handle headless mode before any terminal/TUI initialization.
+    if let Some(RuntimeArgs::Run {
+        device,
+        baud,
+        elf,
+        timeout,
+    }) = &args.runtime
+    {
+        let exit_code = match headless::run(device, *baud, elf, Duration::from_secs(*timeout)) {
+            Ok(()) => 0,
+            Err(e) => {
+                eprintln!("fpga-host run error: {e}");
+                1
+            }
+        };
+        std::process::exit(exit_code);
+    }
 
     // Set up panic hook to restore terminal on panic
     let original_hook = panic::take_hook();
@@ -125,6 +162,9 @@ fn run_app(mut terminal: DefaultTerminal, args: Args) -> io::Result<()> {
                     memory_latency_cycles,
                 },
             },
+            RuntimeArgs::Run { .. } => {
+                unreachable!("headless run mode is handled before TUI initialization")
+            }
         };
         let (fifo_reg, fifo_rx) = create_fifo_device();
         match create_device_runtime(runtime_type, Some(vec![fifo_reg])) {
@@ -256,4 +296,125 @@ fn run_app(mut terminal: DefaultTerminal, args: Args) -> io::Result<()> {
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_headless_run_defaults() {
+        let args = Args::try_parse_from([
+            "fpga-host",
+            "run",
+            "--device",
+            "/dev/ttyUSB0",
+            "--elf",
+            "test.elf",
+        ])
+        .expect("run arguments should parse");
+
+        assert!(!args.verbose);
+        assert!(args.elf.is_none());
+        match args.runtime {
+            Some(RuntimeArgs::Run {
+                device,
+                baud,
+                elf,
+                timeout,
+            }) => {
+                assert_eq!(device, PathBuf::from("/dev/ttyUSB0"));
+                assert_eq!(baud, 1_000_000);
+                assert_eq!(elf, PathBuf::from("test.elf"));
+                assert_eq!(timeout, 60);
+            }
+            other => panic!("expected run subcommand, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parse_headless_run_with_options() {
+        let args = Args::try_parse_from([
+            "fpga-host",
+            "run",
+            "--device",
+            "/dev/ttyACM1",
+            "--baud",
+            "115200",
+            "--elf",
+            "/tmp/program.elf",
+            "--timeout",
+            "5",
+        ])
+        .expect("run arguments with options should parse");
+
+        match args.runtime {
+            Some(RuntimeArgs::Run {
+                device,
+                baud,
+                elf,
+                timeout,
+            }) => {
+                assert_eq!(device, PathBuf::from("/dev/ttyACM1"));
+                assert_eq!(baud, 115_200);
+                assert_eq!(elf, PathBuf::from("/tmp/program.elf"));
+                assert_eq!(timeout, 5);
+            }
+            other => panic!("expected run subcommand, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parse_headless_run_requires_device_and_elf() {
+        assert!(Args::try_parse_from(["fpga-host", "run", "--elf", "test.elf"]).is_err());
+        assert!(Args::try_parse_from(["fpga-host", "run", "--device", "/dev/ttyUSB0"]).is_err());
+    }
+
+    #[test]
+    fn parse_headless_run_rejects_invalid_baud_and_timeout() {
+        assert!(Args::try_parse_from([
+            "fpga-host",
+            "run",
+            "--device",
+            "/dev/ttyUSB0",
+            "--baud",
+            "0",
+            "--elf",
+            "test.elf",
+        ])
+        .is_err());
+
+        assert!(Args::try_parse_from([
+            "fpga-host",
+            "run",
+            "--device",
+            "/dev/ttyUSB0",
+            "--elf",
+            "test.elf",
+            "--timeout",
+            "0",
+        ])
+        .is_err());
+    }
+
+    #[test]
+    fn parse_interactive_fpga_subcommand_unchanged() {
+        let args = Args::try_parse_from([
+            "fpga-host",
+            "fpga",
+            "--device",
+            "/dev/ttyUSB0",
+            "--baud",
+            "115200",
+        ])
+        .expect("interactive fpga arguments should parse");
+
+        match args.runtime {
+            Some(RuntimeArgs::Fpga { device, baud }) => {
+                assert_eq!(device, PathBuf::from("/dev/ttyUSB0"));
+                assert_eq!(baud, 115_200);
+            }
+            other => panic!("expected fpga subcommand, got {other:?}"),
+        }
+    }
 }
