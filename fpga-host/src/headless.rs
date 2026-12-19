@@ -22,6 +22,12 @@ const STATUS_POLL_INTERVAL: Duration = Duration::from_millis(10);
 /// Timeout for one-off host requests outside the main execution wait loop.
 const CONTROL_REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// Timeout for verifying that a reset restored the CPU boot-wait state.
+const BOOT_STATE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Interval between CPU status polls while waiting for boot-wait state.
+const BOOT_STATUS_POLL_INTERVAL: Duration = Duration::from_millis(10);
+
 /// Run an ELF in headless mode until the CPU halts or reports tohost termination.
 pub fn run(device: &Path, baud: u32, elf_path: &Path, timeout: Duration) -> Result<(), String> {
     println!("Connecting to {} at {} baud...", device.display(), baud);
@@ -68,12 +74,65 @@ fn ensure_cpu_ready_to_boot(
         return Ok(());
     }
 
-    println!("CPU not in boot-wait state (STATUS=0x{status:08x}); resetting CPU");
+    println!("CPU not in boot-wait state (STATUS=0x{status:08x}); attempting CPU reset");
+    let cpu_reset_error = match runtime.reset(ResetKind::Cpu) {
+        Ok(()) => match wait_for_cpu_booting(runtime, fifo_rx, BOOT_STATE_TIMEOUT) {
+            Ok(Some(status)) => {
+                println!("CPU reset verified (STATUS=0x{status:08x})");
+                return Ok(());
+            }
+            Ok(None) => format!(
+                "CPU reset did not restore boot-wait state within {}s",
+                BOOT_STATE_TIMEOUT.as_secs()
+            ),
+            Err(e) => format!("Failed to verify CPU reset: {e}"),
+        },
+        Err(e) => format!("CPU reset failed: {e}"),
+    };
+
+    println!("{cpu_reset_error}; falling back to full system reset");
     runtime
-        .reset(ResetKind::Cpu)
-        .map_err(|e| format!("Failed to reset CPU: {e}"))?;
-    println!("CPU reset complete");
-    Ok(())
+        .reset(ResetKind::System)
+        .map_err(|e| format!("{cpu_reset_error}; full system reset failed: {e}"))?;
+
+    match wait_for_cpu_booting(runtime, fifo_rx, BOOT_STATE_TIMEOUT) {
+        Ok(Some(status)) => {
+            println!("System reset verified (STATUS=0x{status:08x})");
+            Ok(())
+        }
+        Ok(None) => Err(format!(
+            "{cpu_reset_error}; full system reset did not restore boot-wait state within {}s",
+            BOOT_STATE_TIMEOUT.as_secs()
+        )),
+        Err(e) => Err(format!(
+            "{cpu_reset_error}; failed to verify full system reset: {e}"
+        )),
+    }
+}
+
+fn wait_for_cpu_booting(
+    runtime: &mut dyn DeviceRuntime,
+    fifo_rx: &mpsc::Receiver<String>,
+    timeout: Duration,
+) -> Result<Option<u32>, String> {
+    let start = Instant::now();
+    loop {
+        let remaining = timeout.saturating_sub(start.elapsed());
+        if remaining.is_zero() {
+            return Ok(None);
+        }
+
+        let status = read_status_once(runtime, fifo_rx, remaining.min(CONTROL_REQUEST_TIMEOUT))?;
+        if (status & SYSCTRL_STATUS_CPU_BOOTING) != 0 {
+            return Ok(Some(status));
+        }
+
+        let remaining = timeout.saturating_sub(start.elapsed());
+        if remaining.is_zero() {
+            return Ok(None);
+        }
+        std::thread::sleep(BOOT_STATUS_POLL_INTERVAL.min(remaining));
+    }
 }
 
 fn read_status_once(
