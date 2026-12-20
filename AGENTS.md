@@ -151,7 +151,7 @@ curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 ├── sim-tests/             # Helper crate to build test programs from rust-test-program/
 ├── sim-view/              # Real-time video/audio viewer for simulated programs
 ├── device-runtime/        # Unified runtime abstraction for simulator and FPGA backends
-├── fpga-host/             # Host-side FPGA communication utilities
+├── fpga-host/             # Host-side FPGA communication utilities and headless test program runner
 ├── host-bus-handler/      # Host bus protocol handler
 ├── vcd-mcp/               # VCD waveform MCP server
 └── rust-test-program/     # Bare-metal Rust test programs (auto-built when tests run)
