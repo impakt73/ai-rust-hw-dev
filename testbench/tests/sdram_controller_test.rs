@@ -1,8 +1,9 @@
 use riscv_core::AsDynamicVerilatedModel;
 use riscv_core::{
     create_sdram_controller_runtime, SdramController100MhzTestWrapper,
-    SdramControllerCas2TestWrapper, SdramControllerExtraLatencyTestWrapper,
-    SdramControllerTestWrapper,
+    SdramControllerCas2TestWrapper, SdramControllerNoPrechargeTestWrapper,
+    SdramControllerTestWrapper, SdramControllerTimingViolationTestWrapper,
+    SdramControllerW9825TestWrapper,
 };
 
 const RESET_CYCLES: usize = 4;
@@ -201,33 +202,6 @@ fn test_sdram_controller_cas_latency_parameter_changes_read_completion_timing() 
 }
 
 #[test]
-fn test_sdram_controller_extra_read_latency_parameter_adds_completion_cycles() {
-    let runtime =
-        create_sdram_controller_runtime().expect("Failed to create sdram_controller runtime");
-
-    let mut baseline = testbench::create_testbench_model::<SdramControllerTestWrapper>(&runtime)
-        .expect("Failed to create default sdram_controller model");
-    reset_and_wait_for_init!(&mut baseline);
-    let _ = write_word!(&mut baseline, 0x000028u32, 0x89AB_CDEFu32);
-    let (baseline_read_cycles, baseline_data) = read_word!(&mut baseline, 0x000028u32);
-
-    let mut extra =
-        testbench::create_testbench_model::<SdramControllerExtraLatencyTestWrapper>(&runtime)
-            .expect("Failed to create extra-latency sdram_controller model");
-    reset_and_wait_for_init!(&mut extra);
-    let _ = write_word!(&mut extra, 0x000028u32, 0x89AB_CDEFu32);
-    let (extra_read_cycles, extra_data) = read_word!(&mut extra, 0x000028u32);
-
-    assert_eq!(baseline_data, 0x89AB_CDEF);
-    assert_eq!(extra_data, 0x89AB_CDEF);
-    assert_eq!(
-        extra_read_cycles,
-        baseline_read_cycles + 2,
-        "extra read latency should add directly to controller-side completion time"
-    );
-}
-
-#[test]
 fn test_sdram_controller_controller_clock_frequency_parameter_scales_timing_counters() {
     let runtime =
         create_sdram_controller_runtime().expect("Failed to create sdram_controller runtime");
@@ -270,5 +244,174 @@ fn test_sdram_controller_issues_refreshes_while_idle() {
     assert!(
         dut.refresh_cmd_count > refreshes_before,
         "idle controller should periodically issue AUTO REFRESH commands"
+    );
+}
+
+const W9825_BOUNDARY_ADDRS: [u32; 10] = [
+    0x000000, 0x0000FF, 0x000100, 0x00FFFF, 0x010000, 0x1FFFFF, 0x200000, 0x400000, 0x600000,
+    0x7FFFFF,
+];
+
+#[test]
+fn test_sdram_controller_w9825_geometry_init_and_precharge_boundaries() {
+    let runtime =
+        create_sdram_controller_runtime().expect("Failed to create sdram_controller runtime");
+    let mut dut = testbench::create_testbench_model::<SdramControllerW9825TestWrapper>(&runtime)
+        .expect("Failed to create W9825 sdram_controller model");
+
+    reset_and_wait_for_init!(&mut dut);
+
+    assert_eq!((dut.loaded_mode_reg >> 4) & 0x7, 3);
+    assert_eq!(
+        dut.init_refresh_cmd_count, 8,
+        "W9825 initialization must issue 8 auto-refresh cycles"
+    );
+    assert_eq!(
+        dut.emr_write_count, 0,
+        "W9825 has no extended mode register and must not receive an EMR write"
+    );
+
+    for &addr in &W9825_BOUNDARY_ADDRS {
+        let value = addr ^ 0xA5A5_5A5A;
+        let _ = write_word!(&mut dut, addr, value);
+    }
+    for &addr in &W9825_BOUNDARY_ADDRS {
+        let expected = addr ^ 0xA5A5_5A5A;
+        let (_, actual) = read_word!(&mut dut, addr);
+        assert_eq!(
+            actual, expected,
+            "readback mismatch at W9825 word 0x{addr:06X}"
+        );
+    }
+
+    for &addr in &W9825_BOUNDARY_ADDRS {
+        let value = addr ^ 0x5A5A_A5A5;
+        let _ = write_word!(&mut dut, addr, value);
+    }
+    for &addr in &W9825_BOUNDARY_ADDRS {
+        let expected = addr ^ 0x5A5A_A5A5;
+        let (_, actual) = read_word!(&mut dut, addr);
+        assert_eq!(
+            actual, expected,
+            "second-pass mismatch at W9825 word 0x{addr:06X}"
+        );
+    }
+
+    assert_eq!(
+        dut.protocol_error_count, 0,
+        "W9825 controller must precharge after each transaction and use legal geometry"
+    );
+    assert_eq!(
+        dut.timing_error_count, 0,
+        "W9825 controller must satisfy tRCD/tRAS/tRP/tRC/tWR/tRFC timing"
+    );
+}
+
+#[test]
+fn test_sdram_controller_w9825_walking_bits() {
+    let runtime =
+        create_sdram_controller_runtime().expect("Failed to create sdram_controller runtime");
+    let mut dut = testbench::create_testbench_model::<SdramControllerW9825TestWrapper>(&runtime)
+        .expect("Failed to create W9825 sdram_controller model");
+
+    reset_and_wait_for_init!(&mut dut);
+
+    let addr = 0x000020u32;
+    for bit in 0..32 {
+        let set_pattern = 1u32 << bit;
+        let _ = write_word!(&mut dut, addr, set_pattern);
+        let (_, got_set) = read_word!(&mut dut, addr);
+        assert_eq!(got_set, set_pattern, "walking set bit {bit} mismatch");
+
+        let clear_pattern = !(1u32 << bit);
+        let _ = write_word!(&mut dut, addr, clear_pattern);
+        let (_, got_clear) = read_word!(&mut dut, addr);
+        assert_eq!(got_clear, clear_pattern, "walking clear bit {bit} mismatch");
+    }
+
+    assert_eq!(dut.protocol_error_count, 0);
+    assert_eq!(dut.timing_error_count, 0);
+}
+
+#[test]
+fn test_sdram_controller_pocket_geometry_init_and_boundaries() {
+    let runtime =
+        create_sdram_controller_runtime().expect("Failed to create sdram_controller runtime");
+    let mut dut = testbench::create_testbench_model::<SdramControllerTestWrapper>(&runtime)
+        .expect("Failed to create Pocket sdram_controller model");
+
+    reset_and_wait_for_init!(&mut dut);
+
+    assert_eq!(
+        dut.init_refresh_cmd_count, 2,
+        "Pocket default initialization must issue 2 auto-refresh cycles"
+    );
+    assert_eq!(
+        dut.emr_write_count, 1,
+        "Pocket default initialization must write the extended mode register"
+    );
+
+    let addrs = [
+        0x000000u32,
+        0x0001FF,
+        0x000200,
+        0x3FFFFF,
+        0x400000,
+        0xC00000,
+        0xFFFFFF,
+    ];
+    for &addr in &addrs {
+        let value = addr ^ 0xA5A5_5A5A;
+        let _ = write_word!(&mut dut, addr, value);
+    }
+    for &addr in &addrs {
+        let expected = addr ^ 0xA5A5_5A5A;
+        let (_, actual) = read_word!(&mut dut, addr);
+        assert_eq!(
+            actual, expected,
+            "readback mismatch at Pocket word 0x{addr:06X}"
+        );
+    }
+
+    assert_eq!(dut.protocol_error_count, 0);
+    assert_eq!(dut.timing_error_count, 0);
+}
+
+#[test]
+fn test_sdram_controller_model_flags_missing_precharge() {
+    let runtime =
+        create_sdram_controller_runtime().expect("Failed to create sdram_controller runtime");
+    let mut dut =
+        testbench::create_testbench_model::<SdramControllerNoPrechargeTestWrapper>(&runtime)
+            .expect("Failed to create no-precharge sdram_controller model");
+
+    reset_and_wait_for_init!(&mut dut);
+
+    let _ = write_word!(&mut dut, 0x000000u32, 0x1234_5678u32);
+    let _ = read_word!(&mut dut, 0x000000u32);
+
+    assert!(
+        dut.protocol_error_count > 0,
+        "behavioral model must reject a second ACT to a bank without a precharge"
+    );
+}
+
+#[test]
+fn test_sdram_controller_model_flags_timing_violation() {
+    let runtime =
+        create_sdram_controller_runtime().expect("Failed to create sdram_controller runtime");
+    let mut dut =
+        testbench::create_testbench_model::<SdramControllerTimingViolationTestWrapper>(&runtime)
+            .expect("Failed to create timing violation sdram_controller model");
+
+    reset_and_wait_for_init!(&mut dut);
+
+    let _ = write_word!(&mut dut, 0x000000u32, 0x1234_5678u32);
+    let (_, actual) = read_word!(&mut dut, 0x000000u32);
+
+    assert_eq!(actual, 0x1234_5678u32);
+    assert!(
+        dut.timing_error_count > 0,
+        "behavioral model must flag tRAS violations from over-tight auto-precharge"
     );
 }

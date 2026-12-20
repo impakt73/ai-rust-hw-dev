@@ -421,8 +421,7 @@ end
 // with the intended +90/-90 degree phases.
 sdram_controller #(
     .CONTROLLER_CLK_FREQ_HZ       ( 133_000_000 ),
-    .CAS_LATENCY                  ( 3 ),
-    .EXTRA_READ_LATENCY_CYCLES    ( 0 )
+    .CAS_LATENCY                  ( 3 )
 ) sdram_inst (
     .controller_clk  ( clk_core_133_sys ),
     .sample_clk      ( clk_core_133_samp ),

@@ -34,9 +34,18 @@ pub const SRAM_BASE: u32 = 0x7000_0000;
 pub const SRAM_SIZE: u32 = 0x0000_3000; // 12KB
 
 /// SDRAM Peripheral (RTL)
+/// The shared window remains Pocket-centric (64 MiB); board-specific physical
+/// sizes are documented below (for example the iCE Pi Zero W9825 has 32 MiB).
 pub const SDRAM_BASE: u32 = 0x1000_0000;
 pub const SDRAM_SIZE: u32 = 0x0400_0000; // 64 MiB
 pub const SDRAM_END: u32 = SDRAM_BASE + SDRAM_SIZE - 1;
+
+/// iCE Pi Zero board-specific SDRAM window (W9825G6KH: 32 MiB).
+/// The FPGA wrapper decodes this smaller window at the same base address to
+/// avoid silent 64 MiB aliasing on hardware with a 32 MiB device.
+pub const ICEPI_ZERO_SDRAM_BASE: u32 = SDRAM_BASE;
+pub const ICEPI_ZERO_SDRAM_SIZE: u32 = 0x0200_0000; // 32 MiB
+pub const ICEPI_ZERO_SDRAM_END: u32 = ICEPI_ZERO_SDRAM_BASE + ICEPI_ZERO_SDRAM_SIZE - 1;
 
 /// GFX2D Peripheral (RTL, default geometry)
 pub const GFX2D_BASE: u32 = 0x3000_0000;
@@ -354,10 +363,25 @@ pub fn is_valid_sdram_range(addr: u32, size: u32) -> bool {
     (SDRAM_BASE..=SDRAM_END).contains(&addr) && (SDRAM_BASE..=SDRAM_END).contains(&end_addr)
 }
 
+/// Check if an address range is within the iCE Pi Zero 32 MiB SDRAM window.
+pub fn is_valid_icepi_zero_sdram_range(addr: u32, size: u32) -> bool {
+    if size == 0 {
+        return false;
+    }
+
+    let Some(end_addr) = addr.checked_add(size - 1) else {
+        return false;
+    };
+
+    (ICEPI_ZERO_SDRAM_BASE..=ICEPI_ZERO_SDRAM_END).contains(&addr)
+        && (ICEPI_ZERO_SDRAM_BASE..=ICEPI_ZERO_SDRAM_END).contains(&end_addr)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        is_rtl_peripheral_addr, is_valid_dram_range, is_valid_sdram_range, DRAM_BASE, DRAM_END,
+        is_rtl_peripheral_addr, is_valid_dram_range, is_valid_icepi_zero_sdram_range,
+        is_valid_sdram_range, DRAM_BASE, DRAM_END, ICEPI_ZERO_SDRAM_BASE, ICEPI_ZERO_SDRAM_END,
         SDRAM_BASE, SDRAM_END,
     };
 
@@ -369,6 +393,23 @@ mod tests {
         assert!(is_valid_sdram_range(SDRAM_END - 1, 2));
         assert!(!is_valid_sdram_range(SDRAM_END, 2));
         assert!(!is_valid_sdram_range(SDRAM_BASE - 1, 1));
+    }
+
+    #[test]
+    fn icepi_zero_sdram_range_checks_enforce_32mib_span() {
+        assert!(!is_valid_icepi_zero_sdram_range(ICEPI_ZERO_SDRAM_BASE, 0));
+        assert!(is_valid_icepi_zero_sdram_range(ICEPI_ZERO_SDRAM_BASE, 4));
+        assert!(is_valid_icepi_zero_sdram_range(ICEPI_ZERO_SDRAM_END, 1));
+        assert!(is_valid_icepi_zero_sdram_range(ICEPI_ZERO_SDRAM_END - 1, 2));
+        assert!(!is_valid_icepi_zero_sdram_range(ICEPI_ZERO_SDRAM_END, 2));
+        assert!(!is_valid_icepi_zero_sdram_range(
+            ICEPI_ZERO_SDRAM_BASE - 1,
+            1
+        ));
+        assert!(!is_valid_icepi_zero_sdram_range(
+            ICEPI_ZERO_SDRAM_END + 1,
+            1
+        ));
     }
 
     #[test]

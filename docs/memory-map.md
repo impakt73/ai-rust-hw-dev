@@ -9,7 +9,7 @@ The canonical definitions of memory-map ranges and base addresses live in [`risc
 ```
 Address Range            | Device              | Type | Description
 -------------------------|---------------------|------|----------------------------
-0x10000000 - 0x13FFFFFF  | SDRAM Peripheral    | RTL  | Pocket RTL SDRAM window (64 MiB)
+0x10000000 - 0x13FFFFFF  | SDRAM Peripheral    | RTL  | Pocket RTL SDRAM window (64 MiB); iCE Pi Zero decodes 32 MiB (0x10000000 - 0x11FFFFFF)
 0xF0000000 - 0xF0000003  | SimControl          | Rust | Simulation control (tohost)
 0x90000000 - 0x9000000F  | Video               | Rust | Video frame buffer
 0xA0000000 - 0xA000000F  | Audio               | Rust | Audio buffer
@@ -186,13 +186,22 @@ Machine-mode external interrupt controller with one target context, source-ID pr
 
 ### SDRAM Peripheral (0x10000000)
 
-64 MiB of CPU-visible RTL SDRAM exposed on Pocket-capable FPGA targets through
-`sdram_peripheral`.
+CPU-visible RTL SDRAM exposed on Pocket-capable and iCE Pi Zero FPGA targets
+through `sdram_peripheral` and the shared `sdram_controller`.
 
-- **Size:** 64 MiB (`0x10000000 – 0x13FFFFFF`)
+- **Shared window:** 64 MiB (`0x10000000 – 0x13FFFFFF`) for the Pocket-centric
+  contract (`SDRAM_BASE`, `SDRAM_SIZE`, `SDRAM_END`).
+- **iCE Pi Zero window:** the W9825G6KH provides 32 MiB, so the iCE Pi Zero
+  wrapper sets `SDRAM_ADDR_SIZE=0x0200_0000` and decodes only
+  `0x10000000 – 0x11FFFFFF`. Board-specific constants are
+  `ICEPI_ZERO_SDRAM_BASE`, `ICEPI_ZERO_SDRAM_SIZE`, `ICEPI_ZERO_SDRAM_END`
+  and `is_valid_icepi_zero_sdram_range`. The shared 64 MiB constants are kept
+  unchanged for Pocket compatibility rather than silently aliasing the upper
+  32 MiB on the iCE Pi Zero.
 - **Access sizes:** Byte, halfword, word
 - **Latency:** Variable; accesses cross from `sys_clk` into `sdram_clk` through `bus_cdc_bridge`
-- **Constants:** `SDRAM_BASE`, `SDRAM_SIZE`, `SDRAM_END`
+- **Constants:** `SDRAM_BASE`, `SDRAM_SIZE`, `SDRAM_END`,
+  `ICEPI_ZERO_SDRAM_BASE`, `ICEPI_ZERO_SDRAM_SIZE`, `ICEPI_ZERO_SDRAM_END`
 - **Execution note:** `fpga-host loadelf` writes segments to the ELF's linked
   virtual addresses, so this RTL SDRAM window remains distinct from the host
   DRAM window at `0x80000000`.

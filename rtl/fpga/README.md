@@ -16,7 +16,7 @@ The repository's default FPGA flow is now **`ecp5_icepi_zero`**.
 Current baseline characteristics for that target:
 
 - **Board / FPGA**: iCE Pi Zero / ECP5-25F-CABGA256
-- **Clocking**: Direct 50 MHz board clock
+- **Clocking**: 50 MHz direct board clock for CPU/system; 100 MHz PLL domain for SDRAM (225° forwarded clock, 270° DQ sample clock)
 - **Programming default**: SRAM (`PROGRAM_MODE=sram`)
 - **Primary artifact**: `build/ecp5_icepi_zero/riscv_fpga.bit`
 - **Host link**: UART-backed host bus through `fpga_common_top`

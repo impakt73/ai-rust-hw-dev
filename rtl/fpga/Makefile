@@ -157,6 +157,12 @@ FPGA_SOURCES = \
 	common/fpga_common_top.sv \
 	$(FPGA_DIR)/$(FPGA_DIR)_top.sv
 
+ifeq ($(TARGET),ecp5_icepi_zero)
+FPGA_SOURCES += \
+	$(FPGA_DIR)/ecp5_pll.sv \
+	$(FPGA_DIR)/ecp5_icepi_zero_sdram_clocking.sv
+endif
+
 ALL_SOURCES = $(RTL_SOURCES) $(FPGA_SOURCES)
 POCKET_PROJECT_FILES = $(sort $(shell find $(FPGA_DIR)/src/fpga -type f)) $(QUARTUS_TCL)
 POCKET_PACKAGE_INFO = $(BUILD_DIR)/pocket-package-path.txt
@@ -206,8 +212,8 @@ endef
 ifneq ($(TARGET),artix7_alchitry_au)
 HAS_NEXTPNR := $(shell command -v $(NEXTPNR) >/dev/null 2>&1 && echo 1 || echo 0)
 ifeq ($(HAS_NEXTPNR),1)
-HAS_NEXTPNR_SDC := $(shell $(NEXTPNR) --help 2>/dev/null | grep -q -- "--sdc" && echo 1 || echo 0)
-HAS_NEXTPNR_REPORT := $(shell $(NEXTPNR) --help 2>/dev/null | grep -q -- "--report" && echo 1 || echo 0)
+HAS_NEXTPNR_SDC := $(shell $(NEXTPNR) --help 2>&1 | grep -q -- "--sdc" && echo 1 || echo 0)
+HAS_NEXTPNR_REPORT := $(shell $(NEXTPNR) --help 2>&1 | grep -q -- "--report" && echo 1 || echo 0)
 else
 HAS_NEXTPNR_SDC := 0
 HAS_NEXTPNR_REPORT := 0
