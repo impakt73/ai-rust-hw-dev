@@ -56,6 +56,34 @@ sudo make program
 sudo openFPGALoader -b icepi-zero -m build/ecp5_icepi_zero/riscv_fpga.bit
 ```
 
+### Run a test ELF on the board
+
+Use `fpga-host` to load and run a bare-metal ELF over the board UART link. From the repository root, first build the test program if needed:
+
+```bash
+(cd rust-test-program && cargo build --release --bin test_sdram)
+```
+
+Run it headlessly with `fpga-host run`:
+
+```bash
+cargo run -p fpga-host -- run \
+  --device /dev/ttyUSB0 \
+  --baud 1000000 \
+  --elf rust-test-program/target/riscv32imafc-unknown-none-elf/release/test_sdram \
+  --timeout 120
+```
+
+Headless mode connects to the target, loads the ELF, resets the CPU if it is not in boot-wait state, boots the program, and waits for tohost termination or CPU halt. It exits with status 0 only when the program reports `SUCCESS_CODE` (`0x2a`), and exits nonzero on timeout or a non-success exit code.
+
+For interactive use, start the TUI and enter `help` to list shell commands (`loadelf`, `boot`, `read`, `write`, `memtest`, `reset`, and others):
+
+```bash
+cargo run -p fpga-host -- fpga --device /dev/ttyUSB0 --baud 1000000
+```
+
+Use `cargo run -p fpga-host -- --help` or `cargo run -p fpga-host -- run --help` for all CLI options. Adjust `--device` and `--baud` for the connected board (the default baud rate is 1,000,000).
+
 ## Standardized FPGA stats
 
 Use the stats flow when you need concise utilization and max-frequency data for a supported target with stats support.
