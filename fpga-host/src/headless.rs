@@ -10,8 +10,9 @@ use device_runtime::{
     create_device_runtime, BusEvent, DeviceRuntime, DeviceRuntimeType, ResetKind, StartupReset,
 };
 use riscv_shared::bus::{
-    sysctrl_status_addr, SYSCTRL_STATUS_CPU_BOOTING, SYSCTRL_STATUS_CPU_HALTED,
+    sysctrl_halt_addr, sysctrl_status_addr, SYSCTRL_STATUS_CPU_BOOTING, SYSCTRL_STATUS_CPU_HALTED,
 };
+use riscv_shared::SUCCESS_CODE;
 use std::path::Path;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -140,10 +141,25 @@ fn read_status_once(
     fifo_rx: &mpsc::Receiver<String>,
     timeout: Duration,
 ) -> Result<u32, String> {
-    let status_addr = sysctrl_status_addr();
+    read_register_once(
+        runtime,
+        fifo_rx,
+        sysctrl_status_addr(),
+        timeout,
+        "CPU status",
+    )
+}
+
+fn read_register_once(
+    runtime: &mut dyn DeviceRuntime,
+    fifo_rx: &mpsc::Receiver<String>,
+    addr: u32,
+    timeout: Duration,
+    description: &str,
+) -> Result<u32, String> {
     runtime
-        .send_host_request(BusRequest::read(status_addr, AccessSize::Word))
-        .map_err(|e| format!("Failed to send CPU status request: {e}"))?;
+        .send_host_request(BusRequest::read(addr, AccessSize::Word))
+        .map_err(|e| format!("Failed to send {description} request: {e}"))?;
 
     let start = Instant::now();
     loop {
@@ -151,28 +167,43 @@ fn read_status_once(
 
         if start.elapsed() >= timeout {
             return Err(format!(
-                "Timed out waiting for CPU status response after {}s",
+                "Timed out waiting for {description} response after {}s",
                 timeout.as_secs()
             ));
         }
 
         match runtime
             .poll()
-            .map_err(|e| format!("Device error while reading CPU status: {e}"))?
+            .map_err(|e| format!("Device error while reading {description}: {e}"))?
         {
-            Some(BusEvent::HostReadResponse { addr, data, .. })
-                if addr == status_addr && !runtime.has_pending_host_request() =>
-            {
+            Some(BusEvent::HostReadResponse {
+                addr: response_addr,
+                data,
+                ..
+            }) if response_addr == addr && !runtime.has_pending_host_request() => {
                 return Ok(data);
             }
-            Some(BusEvent::HostRequestTimeout { addr, .. }) if addr == status_addr => {
+            Some(BusEvent::HostRequestTimeout {
+                addr: response_addr,
+                ..
+            }) if response_addr == addr => {
                 return Err(format!(
-                    "Timed out reading CPU status at address 0x{status_addr:08x}"
+                    "Timed out reading {description} at address 0x{addr:08x}"
                 ));
             }
             Some(_) => {}
             None => std::thread::sleep(Duration::from_millis(1)),
         }
+    }
+}
+
+fn completion_result(source: &str, code: u32) -> Result<(), String> {
+    if code == SUCCESS_CODE {
+        Ok(())
+    } else {
+        Err(format!(
+            "{source} reported non-success code 0x{code:08x} (expected SUCCESS_CODE 0x{SUCCESS_CODE:08x})"
+        ))
     }
 }
 
@@ -217,7 +248,7 @@ fn wait_for_completion(
         {
             Some(BusEvent::TohostTermination { value }) => {
                 println!("Tohost termination (value: 0x{value:08x})");
-                return Ok(());
+                return completion_result("Tohost termination", value);
             }
             Some(BusEvent::HostReadResponse { addr, data, .. })
                 if addr == status_addr && !runtime.has_pending_host_request() =>
@@ -226,7 +257,22 @@ fn wait_for_completion(
                 last_status = Some(data);
                 if (data & SYSCTRL_STATUS_CPU_HALTED) != 0 {
                     println!("CPU halted (STATUS=0x{data:08x})");
-                    return Ok(());
+                    let remaining = timeout.saturating_sub(start.elapsed());
+                    if remaining.is_zero() {
+                        return Err(format!(
+                            "Timed out after {}s waiting for CPU halt code",
+                            timeout.as_secs()
+                        ));
+                    }
+                    let halt_code = read_register_once(
+                        runtime,
+                        fifo_rx,
+                        sysctrl_halt_addr(),
+                        remaining.min(CONTROL_REQUEST_TIMEOUT),
+                        "CPU halt code",
+                    )?;
+                    println!("CPU halt code (HALT=0x{halt_code:08x})");
+                    return completion_result("CPU halt", halt_code);
                 }
                 true
             }
@@ -257,5 +303,24 @@ fn wait_for_completion(
 fn drain_fifo(fifo_rx: &mpsc::Receiver<String>) {
     while let Ok(line) = fifo_rx.try_recv() {
         println!("{line}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::completion_result;
+    use riscv_shared::{FAILURE_CODE, PANIC_CODE, SUCCESS_CODE};
+
+    #[test]
+    fn success_code_is_accepted() {
+        assert!(completion_result("test", SUCCESS_CODE).is_ok());
+    }
+
+    #[test]
+    fn failure_codes_are_rejected() {
+        for code in [FAILURE_CODE, PANIC_CODE, 0, 0x1234] {
+            let err = completion_result("test", code).expect_err("non-success must fail");
+            assert!(err.contains(&format!("0x{code:08x}")));
+        }
     }
 }
