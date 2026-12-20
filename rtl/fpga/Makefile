@@ -212,8 +212,8 @@ endef
 ifneq ($(TARGET),artix7_alchitry_au)
 HAS_NEXTPNR := $(shell command -v $(NEXTPNR) >/dev/null 2>&1 && echo 1 || echo 0)
 ifeq ($(HAS_NEXTPNR),1)
-HAS_NEXTPNR_SDC := $(shell $(NEXTPNR) --help 2>/dev/null | grep -q -- "--sdc" && echo 1 || echo 0)
-HAS_NEXTPNR_REPORT := $(shell $(NEXTPNR) --help 2>/dev/null | grep -q -- "--report" && echo 1 || echo 0)
+HAS_NEXTPNR_SDC := $(shell $(NEXTPNR) --help 2>&1 | grep -q -- "--sdc" && echo 1 || echo 0)
+HAS_NEXTPNR_REPORT := $(shell $(NEXTPNR) --help 2>&1 | grep -q -- "--report" && echo 1 || echo 0)
 else
 HAS_NEXTPNR_SDC := 0
 HAS_NEXTPNR_REPORT := 0
