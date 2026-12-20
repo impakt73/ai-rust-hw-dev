@@ -108,7 +108,7 @@ This design enables higher clock frequencies and more realistic hardware impleme
 - **`sim-tests/`** - Helper crate that builds test programs from `rust-test-program/` automatically
 - **`sim-view/`** - Real-time video/audio viewer for programs running on the simulated CPU
 - **`device-runtime/`** - Unified runtime abstraction for simulator and FPGA backends
-- **`fpga-host/`** - Host-side FPGA communication utilities and headless ELF runner
+- **`fpga-host/`** - Host-side FPGA communication utilities and headless test program runner
 - **`host-bus-handler/`** - Host bus protocol handler
 - **`vcd-mcp/`** - VCD waveform MCP server for signal-level debugging
 - **`rust-test-program/`** - Bare-metal Rust test programs (separate workspace, automatically built when tests run)

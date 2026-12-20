@@ -151,7 +151,7 @@ curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 ├── sim-tests/             # Helper crate to build test programs from rust-test-program/
 ├── sim-view/              # Real-time video/audio viewer for simulated programs
 ├── device-runtime/        # Unified runtime abstraction for simulator and FPGA backends
-├── fpga-host/             # Host-side FPGA communication utilities and headless ELF runner
+├── fpga-host/             # Host-side FPGA communication utilities and headless test program runner
 ├── host-bus-handler/      # Host bus protocol handler
 ├── vcd-mcp/               # VCD waveform MCP server
 └── rust-test-program/     # Bare-metal Rust test programs (auto-built when tests run)
@@ -179,20 +179,6 @@ cargo clippy --fix --allow-dirty       # Auto-fix clippy warnings
 cargo clippy -- -D warnings            # Lint Rust code
 cd ..
 ```
-
-**Hardware Validation (FPGA + fpga-host):**
-```bash
-# After programming the FPGA (see rtl/fpga/README.md), run a test ELF headlessly:
-cargo run -p fpga-host -- run \
-  --device /dev/ttyUSB0 \
-  --baud 1000000 \
-  --elf rust-test-program/target/riscv32imafc-unknown-none-elf/release/test_sdram \
-  --timeout 120
-
-# Interactive host TUI (type 'help' for commands):
-cargo run -p fpga-host -- fpga --device /dev/ttyUSB0 --baud 1000000
-```
-`fpga-host run` exits 0 only on `SUCCESS_CODE` (`0x2a`) and nonzero on timeout or failure.
 
 ### PR Readiness Checklist
 
