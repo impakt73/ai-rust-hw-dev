@@ -248,7 +248,7 @@ module ecp5pll
   )
   pll_inst
   (
-    .RST(1'b0),
+    .RST(reset),
     .STDBY(1'b0),
     .CLKI(clk_i),
     .CLKOP(CLKOP),

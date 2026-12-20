@@ -114,13 +114,7 @@ fn calculate_expected(a: u32, b: u32, alu_op: u32) -> u32 {
                 0
             }
         }
-        ALU_SLTU => {
-            if a < b {
-                1
-            } else {
-                0
-            }
-        }
+        ALU_SLTU if a < b => 1,
         _ => 0,
     }
 }

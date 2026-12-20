@@ -10,6 +10,9 @@
 # - The 50 MHz sys_clk <-> 100 MHz SDRAM crossings use bus_cdc_bridge/ff_sync
 #   and are deliberately excluded from single-clock setup analysis by the
 #   synchronizer structure; do not constrain them as synchronous paths.
+# - The debounced board reset directly resets the PLL; synchronized PLL lock
+#   gates the board/core reset, and the core-level reset (including software
+#   system reset) also resets the SDRAM controller/PHY clocking.
 #
 # nextpnr 0.10/0.11 SDC parser limitation (still present on current main):
 # only `create_clock` and `set_false_path` are implemented. `set_false_path`

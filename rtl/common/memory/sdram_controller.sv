@@ -3,8 +3,6 @@
 module sdram_controller #(
     parameter int unsigned CONTROLLER_CLK_FREQ_HZ = 133_000_000,
     parameter int unsigned CAS_LATENCY = 3,
-    parameter int unsigned EXTRA_READ_LATENCY_CYCLES = 0,
-    parameter int unsigned BASE_READ_CAPTURE_STAGES = 0,
     parameter int unsigned INIT_DELAY_US = 200,
     parameter int unsigned BANK_ADDR_BITS = 2,
     parameter int unsigned ROW_ADDR_BITS = 13,
@@ -125,11 +123,7 @@ module sdram_controller #(
     // Stage 0 is asserted in the same controller cycle as the READ command, and
     // the SDRAM/sample clock crossing adds two more controller cycles before the
     // controller-side consume point can safely use the captured data.
-    localparam int unsigned AUTO_BASE_READ_CAPTURE_STAGES = max_u(2, CAS_LATENCY + 2);
-    localparam int unsigned EFFECTIVE_BASE_READ_CAPTURE_STAGES =
-        (BASE_READ_CAPTURE_STAGES == 0) ? AUTO_BASE_READ_CAPTURE_STAGES : BASE_READ_CAPTURE_STAGES;
-    localparam int unsigned READ_COMPLETION_STAGES =
-        max_u(2, EFFECTIVE_BASE_READ_CAPTURE_STAGES + EXTRA_READ_LATENCY_CYCLES);
+    localparam int unsigned READ_COMPLETION_STAGES = max_u(2, CAS_LATENCY + 2);
     localparam int unsigned TRP_CYCLES = max_u(2, ns_to_cycles_ceil(18));
     localparam int unsigned TRCD_CYCLES = max_u(2, ns_to_cycles_ceil(18));
     localparam int unsigned TRFC_CYCLES = max_u(2, ns_to_cycles_ceil(80));
@@ -139,6 +133,9 @@ module sdram_controller #(
     localparam int unsigned TRC_CYCLES = max_u(TRAS_CYCLES, ns_to_cycles_ceil(T_RC_NS));
     localparam int unsigned ACT_TO_CMD_CYCLES =
         max_u(TRCD_CYCLES, max_u(2, TRAS_CYCLES - 2));
+    // The controller has no explicit PRECHARGE state and relies on the last
+    // column command's auto-precharge. This global guard ensures the next ACT
+    // or AUTO REFRESH does not start before tRC or tRAS + tRP has elapsed.
     localparam int unsigned ACT_GUARD_CYCLES = max_u(TRC_CYCLES, TRAS_CYCLES + TRP_CYCLES);
     localparam int unsigned ACT_GUARD_WIDTH = (ACT_GUARD_CYCLES <= 1) ? 1 : $clog2(ACT_GUARD_CYCLES);
     localparam int unsigned READ_RECOVERY_CYCLES = max_u(2, TRP_CYCLES + 1);
@@ -159,7 +156,7 @@ module sdram_controller #(
             max_u(INIT_DELAY_CYCLES, TRFC_CYCLES),
             max_u(
                 max_u(WRITE_RECOVERY_CYCLES, REFRESH_INTERVAL_CYCLES),
-                max_u(READ_RECOVERY_CYCLES, ACT_GUARD_CYCLES)
+                READ_RECOVERY_CYCLES
             )
         );
     localparam int unsigned TIMER_WIDTH = (TIMER_MAX_CYCLES <= 1) ? 1 : $clog2(TIMER_MAX_CYCLES);

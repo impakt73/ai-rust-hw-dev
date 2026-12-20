@@ -215,7 +215,7 @@ fn wait_for_irq_level(dut: &mut AudiosysPeripheralTestWrapper, asserted: bool, m
 fn next_sample_ready_value(dut: &mut AudiosysPeripheralTestWrapper, max_cycles: usize) -> u16 {
     for _ in 0..max_cycles {
         if dut.debug_i2s_sample_ready != 0 {
-            let value = dut.debug_i2s_sample_data as u16;
+            let value = dut.debug_i2s_sample_data;
             clock_cycle!(dut);
             return value;
         }

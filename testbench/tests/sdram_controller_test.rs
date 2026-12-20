@@ -1,9 +1,9 @@
 use riscv_core::AsDynamicVerilatedModel;
 use riscv_core::{
     create_sdram_controller_runtime, SdramController100MhzTestWrapper,
-    SdramControllerCas2TestWrapper, SdramControllerExtraLatencyTestWrapper,
-    SdramControllerNoPrechargeTestWrapper, SdramControllerTestWrapper,
-    SdramControllerTimingViolationTestWrapper, SdramControllerW9825TestWrapper,
+    SdramControllerCas2TestWrapper, SdramControllerNoPrechargeTestWrapper,
+    SdramControllerTestWrapper, SdramControllerTimingViolationTestWrapper,
+    SdramControllerW9825TestWrapper,
 };
 
 const RESET_CYCLES: usize = 4;
@@ -198,33 +198,6 @@ fn test_sdram_controller_cas_latency_parameter_changes_read_completion_timing() 
         cas3_read_cycles,
         cas2_read_cycles + 1,
         "CL=3 should take one more controller cycle than CL=2"
-    );
-}
-
-#[test]
-fn test_sdram_controller_extra_read_latency_parameter_adds_completion_cycles() {
-    let runtime =
-        create_sdram_controller_runtime().expect("Failed to create sdram_controller runtime");
-
-    let mut baseline = testbench::create_testbench_model::<SdramControllerTestWrapper>(&runtime)
-        .expect("Failed to create default sdram_controller model");
-    reset_and_wait_for_init!(&mut baseline);
-    let _ = write_word!(&mut baseline, 0x000028u32, 0x89AB_CDEFu32);
-    let (baseline_read_cycles, baseline_data) = read_word!(&mut baseline, 0x000028u32);
-
-    let mut extra =
-        testbench::create_testbench_model::<SdramControllerExtraLatencyTestWrapper>(&runtime)
-            .expect("Failed to create extra-latency sdram_controller model");
-    reset_and_wait_for_init!(&mut extra);
-    let _ = write_word!(&mut extra, 0x000028u32, 0x89AB_CDEFu32);
-    let (extra_read_cycles, extra_data) = read_word!(&mut extra, 0x000028u32);
-
-    assert_eq!(baseline_data, 0x89AB_CDEF);
-    assert_eq!(extra_data, 0x89AB_CDEF);
-    assert_eq!(
-        extra_read_cycles,
-        baseline_read_cycles + 2,
-        "extra read latency should add directly to controller-side completion time"
     );
 }
 

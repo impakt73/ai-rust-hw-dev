@@ -3,8 +3,6 @@
 module sdram_controller_test_harness #(
     parameter int unsigned CONTROLLER_CLK_FREQ_HZ = 133_000_000,
     parameter int unsigned CAS_LATENCY = 3,
-    parameter int unsigned EXTRA_READ_LATENCY_CYCLES = 0,
-    parameter int unsigned BASE_READ_CAPTURE_STAGES = 0,
     parameter int unsigned INIT_DELAY_US = 10,
     parameter int unsigned BANK_ADDR_BITS = 2,
     parameter int unsigned ROW_ADDR_BITS = 13,
@@ -180,7 +178,7 @@ module sdram_controller_test_harness #(
             if (cas_latency <= 1) begin
                 read_pipeline_slot = 0;
             end else begin
-                read_pipeline_slot = int'(cas_latency) + EXTRA_READ_LATENCY_CYCLES - 1;
+                read_pipeline_slot = int'(cas_latency) - 1;
             end
         end
     endfunction
@@ -207,8 +205,6 @@ module sdram_controller_test_harness #(
     sdram_controller #(
         .CONTROLLER_CLK_FREQ_HZ(CONTROLLER_CLK_FREQ_HZ),
         .CAS_LATENCY(CAS_LATENCY),
-        .EXTRA_READ_LATENCY_CYCLES(EXTRA_READ_LATENCY_CYCLES),
-        .BASE_READ_CAPTURE_STAGES(BASE_READ_CAPTURE_STAGES),
         .INIT_DELAY_US(INIT_DELAY_US),
         .BANK_ADDR_BITS(BANK_ADDR_BITS),
         .ROW_ADDR_BITS(ROW_ADDR_BITS),
@@ -489,7 +485,6 @@ module sdram_controller_test_wrapper (
     sdram_controller_test_harness #(
         .CONTROLLER_CLK_FREQ_HZ(133_000_000),
         .CAS_LATENCY(3),
-        .EXTRA_READ_LATENCY_CYCLES(0),
         .INIT_DELAY_US(10)
     ) dut (.*);
 endmodule
@@ -517,35 +512,6 @@ module sdram_controller_cas2_test_wrapper (
     sdram_controller_test_harness #(
         .CONTROLLER_CLK_FREQ_HZ(133_000_000),
         .CAS_LATENCY(2),
-        .EXTRA_READ_LATENCY_CYCLES(0),
-        .INIT_DELAY_US(10)
-    ) dut (.*);
-endmodule
-
-module sdram_controller_extra_latency_test_wrapper (
-    input  wire logic        controller_clk,
-    input  wire logic        chip_clk,
-    input  wire logic        sample_clk,
-    input  wire logic        rst,
-    input  wire logic        word_rd,
-    input  wire logic        word_wr,
-    input  wire logic [23:0] word_addr,
-    input  wire logic [31:0] word_data,
-    output logic [31:0]      word_q,
-    output logic             word_busy,
-    output logic [12:0]      loaded_mode_reg,
-    output logic [7:0]       read_cmd_count,
-    output logic [7:0]       write_cmd_count,
-    output logic [7:0]       refresh_cmd_count,
-    output logic [7:0]       protocol_error_count,
-    output logic [7:0]       emr_write_count,
-    output logic [7:0]       init_refresh_cmd_count,
-    output logic [7:0]       timing_error_count
-);
-    sdram_controller_test_harness #(
-        .CONTROLLER_CLK_FREQ_HZ(133_000_000),
-        .CAS_LATENCY(3),
-        .EXTRA_READ_LATENCY_CYCLES(2),
         .INIT_DELAY_US(10)
     ) dut (.*);
 endmodule
@@ -573,7 +539,6 @@ module sdram_controller_100mhz_test_wrapper (
     sdram_controller_test_harness #(
         .CONTROLLER_CLK_FREQ_HZ(100_000_000),
         .CAS_LATENCY(3),
-        .EXTRA_READ_LATENCY_CYCLES(0),
         .INIT_DELAY_US(10)
     ) dut (.*);
 endmodule
@@ -601,7 +566,6 @@ module sdram_controller_w9825_test_wrapper (
     sdram_controller_test_harness #(
         .CONTROLLER_CLK_FREQ_HZ(50_000_000),
         .CAS_LATENCY(3),
-        .EXTRA_READ_LATENCY_CYCLES(0),
         .INIT_DELAY_US(10),
         .BANK_ADDR_BITS(2),
         .ROW_ADDR_BITS(13),
@@ -638,7 +602,6 @@ module sdram_controller_no_precharge_test_wrapper (
     sdram_controller_test_harness #(
         .CONTROLLER_CLK_FREQ_HZ(50_000_000),
         .CAS_LATENCY(3),
-        .EXTRA_READ_LATENCY_CYCLES(0),
         .INIT_DELAY_US(10),
         .BANK_ADDR_BITS(2),
         .ROW_ADDR_BITS(13),
@@ -674,7 +637,6 @@ module sdram_controller_timing_violation_test_wrapper (
     sdram_controller_test_harness #(
         .CONTROLLER_CLK_FREQ_HZ(50_000_000),
         .CAS_LATENCY(3),
-        .EXTRA_READ_LATENCY_CYCLES(0),
         .INIT_DELAY_US(10),
         .BANK_ADDR_BITS(2),
         .ROW_ADDR_BITS(13),

@@ -251,12 +251,6 @@ pub struct SdramControllerCas2TestWrapper;
 
 #[verilog(
     src = "../rtl/common/wrappers/sdram_controller_test_wrapper.sv",
-    name = "sdram_controller_extra_latency_test_wrapper"
-)]
-pub struct SdramControllerExtraLatencyTestWrapper;
-
-#[verilog(
-    src = "../rtl/common/wrappers/sdram_controller_test_wrapper.sv",
     name = "sdram_controller_100mhz_test_wrapper"
 )]
 pub struct SdramController100MhzTestWrapper;

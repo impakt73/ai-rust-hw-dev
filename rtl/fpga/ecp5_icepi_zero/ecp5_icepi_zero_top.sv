@@ -6,12 +6,7 @@ module ecp5_icepi_zero_top #(
     parameter bit ENABLE_M_EXT = 1'b1,
     parameter bit ENABLE_F_EXT = 1'b0,
     parameter int BAUD_RATE = 1_000_000,
-    parameter bit SDRAM_USE_PLL = 1'b1,
-    parameter int unsigned SDRAM_CHIP_PHASE_DEG = 225,
-    parameter int unsigned SDRAM_SAMPLE_PHASE_DEG = 270,
-    parameter int unsigned SDRAM_CAS_LATENCY = 3,
-    parameter int unsigned SDRAM_EXTRA_READ_LATENCY_CYCLES = 0,
-    parameter int unsigned SDRAM_BASE_READ_CAPTURE_STAGES = 0
+    parameter int unsigned SDRAM_CAS_LATENCY = 3
 ) (
     input wire logic clk,
     input wire logic rst_n_btn,
@@ -30,8 +25,7 @@ module ecp5_icepi_zero_top #(
     output logic sdram_rasn
 );
     localparam int unsigned BUTTON_DEBOUNCE_US = 10_000;
-    localparam int unsigned SDRAM_CONTROLLER_CLK_FREQ_HZ =
-        SDRAM_USE_PLL ? 100_000_000 : 50_000_000;
+    localparam int unsigned SDRAM_CONTROLLER_CLK_FREQ_HZ = 100_000_000;
     localparam int unsigned SDRAM_BASE_ADDR = 32'h1000_0000;
     localparam int unsigned SDRAM_ADDR_SIZE = 32'h0200_0000;
 
@@ -69,22 +63,12 @@ module ecp5_icepi_zero_top #(
     logic sdram_forwarded_clk;
     logic sdram_ctrl_rst;
     logic board_reset_gated;
+    logic rst_core;
 
-    ecp5_icepi_zero_sdram_clocking #(
-        .USE_PLL(SDRAM_USE_PLL),
-        .CHIP_CLK_INVERT(1'b0),
-        .SAMPLE_CLK_INVERTED(1'b0),
-        .CHIP_PHASE_DEG(SDRAM_CHIP_PHASE_DEG),
-        .SAMPLE_PHASE_DEG(SDRAM_SAMPLE_PHASE_DEG),
-        .DYNAMIC_PHASE_EN(1'b0)
-    ) sdram_clocking_inst (
+    ecp5_icepi_zero_sdram_clocking sdram_clocking_inst (
         .clk(sys_clk),
         .rst_board(rst_board),
-        .soft_rst(1'b0),
-        .phasesel(2'd1),
-        .phasedir(1'b0),
-        .phasestep(1'b0),
-        .phaseloadreg(1'b0),
+        .soft_rst(rst_core),
         .ctrl_clk(sdram_ctrl_clk),
         .sample_clk(sdram_sample_clk),
         .sdram_clk(sdram_forwarded_clk),
@@ -121,7 +105,7 @@ module ecp5_icepi_zero_top #(
         .usb_tx(usb_tx),
         .led_out(),
         .sys_led_out(sys_led_out),
-        .rst_core(),
+        .rst_core(rst_core),
         .gamepad_in(10'b0),
         .ext_cpu_boot(1'b0),
         .ext_cpu_boot_addr(32'h0000_0000),
@@ -151,8 +135,6 @@ module ecp5_icepi_zero_top #(
     sdram_controller #(
         .CONTROLLER_CLK_FREQ_HZ(SDRAM_CONTROLLER_CLK_FREQ_HZ),
         .CAS_LATENCY(SDRAM_CAS_LATENCY),
-        .EXTRA_READ_LATENCY_CYCLES(SDRAM_EXTRA_READ_LATENCY_CYCLES),
-        .BASE_READ_CAPTURE_STAGES(SDRAM_BASE_READ_CAPTURE_STAGES),
         .INIT_DELAY_US(200),
         .BANK_ADDR_BITS(2),
         .ROW_ADDR_BITS(13),
@@ -193,7 +175,7 @@ module ecp5_icepi_zero_top #(
         .DUTY_PERCENT(5)
     ) led_pwm_generator_inst (
         .clk(sys_clk),
-        .rst(board_reset_gated),
+        .rst(rst_core),
         .pwm_out(led_pwm_gate)
     );
 
