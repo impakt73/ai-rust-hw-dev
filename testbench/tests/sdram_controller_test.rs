@@ -3,7 +3,7 @@ use riscv_core::{
     create_sdram_controller_runtime, SdramController100MhzTestWrapper,
     SdramControllerCas2TestWrapper, SdramControllerExtraLatencyTestWrapper,
     SdramControllerNoPrechargeTestWrapper, SdramControllerTestWrapper,
-    SdramControllerW9825TestWrapper,
+    SdramControllerTimingViolationTestWrapper, SdramControllerW9825TestWrapper,
 };
 
 const RESET_CYCLES: usize = 4;
@@ -328,6 +328,10 @@ fn test_sdram_controller_w9825_geometry_init_and_precharge_boundaries() {
         dut.protocol_error_count, 0,
         "W9825 controller must precharge after each transaction and use legal geometry"
     );
+    assert_eq!(
+        dut.timing_error_count, 0,
+        "W9825 controller must satisfy tRCD/tRAS/tRP/tRC/tWR/tRFC timing"
+    );
 }
 
 #[test]
@@ -353,6 +357,7 @@ fn test_sdram_controller_w9825_walking_bits() {
     }
 
     assert_eq!(dut.protocol_error_count, 0);
+    assert_eq!(dut.timing_error_count, 0);
 }
 
 #[test]
@@ -396,6 +401,7 @@ fn test_sdram_controller_pocket_geometry_init_and_boundaries() {
     }
 
     assert_eq!(dut.protocol_error_count, 0);
+    assert_eq!(dut.timing_error_count, 0);
 }
 
 #[test]
@@ -414,5 +420,25 @@ fn test_sdram_controller_model_flags_missing_precharge() {
     assert!(
         dut.protocol_error_count > 0,
         "behavioral model must reject a second ACT to a bank without a precharge"
+    );
+}
+
+#[test]
+fn test_sdram_controller_model_flags_timing_violation() {
+    let runtime =
+        create_sdram_controller_runtime().expect("Failed to create sdram_controller runtime");
+    let mut dut =
+        testbench::create_testbench_model::<SdramControllerTimingViolationTestWrapper>(&runtime)
+            .expect("Failed to create timing violation sdram_controller model");
+
+    reset_and_wait_for_init!(&mut dut);
+
+    let _ = write_word!(&mut dut, 0x000000u32, 0x1234_5678u32);
+    let (_, actual) = read_word!(&mut dut, 0x000000u32);
+
+    assert_eq!(actual, 0x1234_5678u32);
+    assert!(
+        dut.timing_error_count > 0,
+        "behavioral model must flag tRAS violations from over-tight auto-precharge"
     );
 }

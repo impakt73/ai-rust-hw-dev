@@ -274,6 +274,12 @@ pub struct SdramControllerW9825TestWrapper;
 pub struct SdramControllerNoPrechargeTestWrapper;
 
 #[verilog(
+    src = "../rtl/common/wrappers/sdram_controller_test_wrapper.sv",
+    name = "sdram_controller_timing_violation_test_wrapper"
+)]
+pub struct SdramControllerTimingViolationTestWrapper;
+
+#[verilog(
     src = "../rtl/common/wrappers/apf_bus_bridge_test_wrapper.sv",
     name = "apf_bus_bridge_test_wrapper"
 )]

@@ -12,6 +12,9 @@ module sdram_controller #(
     parameter bit USE_EXTENDED_MODE_REG = 1'b1,
     parameter int unsigned INIT_REFRESH_COUNT = 2,
     parameter bit INIT_DQM_HIGH = 1'b1,
+    // When 0, the controller does not auto-precharge after the last halfword
+    // command. This is only intended for negative model tests: normal operation
+    // requires 1 because there is no explicit post-transaction PRECHARGE state.
     parameter bit AUTO_PRECHARGE_LAST = 1'b1,
     parameter int unsigned T_RAS_NS = 42,
     parameter int unsigned T_RC_NS = 60
@@ -160,6 +163,41 @@ module sdram_controller #(
             )
         );
     localparam int unsigned TIMER_WIDTH = (TIMER_MAX_CYCLES <= 1) ? 1 : $clog2(TIMER_MAX_CYCLES);
+
+    initial begin
+        if (CONTROLLER_CLK_FREQ_HZ == 0) begin
+            $fatal(1, "sdram_controller: CONTROLLER_CLK_FREQ_HZ must be > 0");
+        end
+        if ((CAS_LATENCY != 2) && (CAS_LATENCY != 3)) begin
+            $fatal(1, "sdram_controller: CAS_LATENCY must be 2 or 3, got %0d", CAS_LATENCY);
+        end
+        if ((BANK_ADDR_BITS == 0) || (BANK_ADDR_BITS > 2)) begin
+            $fatal(1, "sdram_controller: BANK_ADDR_BITS must be 1..2, got %0d", BANK_ADDR_BITS);
+        end
+        if ((ROW_ADDR_BITS == 0) || (ROW_ADDR_BITS > 13)) begin
+            $fatal(1, "sdram_controller: ROW_ADDR_BITS must be 1..13, got %0d", ROW_ADDR_BITS);
+        end
+        if ((COL_WORD_BITS == 0) || (COL_HALFWORD_BITS > 10)) begin
+            $fatal(
+                1,
+                "sdram_controller: COL_WORD_BITS must be 1..9 so COL_HALFWORD_BITS fits A[9:0], got %0d",
+                COL_WORD_BITS
+            );
+        end
+        if ((COL_WORD_BITS + ROW_ADDR_BITS + BANK_ADDR_BITS) > 24) begin
+            $fatal(
+                1,
+                "sdram_controller: geometry requires %0d word-address bits, max 24",
+                COL_WORD_BITS + ROW_ADDR_BITS + BANK_ADDR_BITS
+            );
+        end
+        if (INIT_REFRESH_COUNT == 0) begin
+            $fatal(1, "sdram_controller: INIT_REFRESH_COUNT must be > 0");
+        end
+        if ((T_RAS_NS == 0) || (T_RC_NS == 0)) begin
+            $fatal(1, "sdram_controller: T_RAS_NS and T_RC_NS must be > 0");
+        end
+    end
 
     localparam logic [2:0] MODE_REG_CAS = cas_mode_bits(CAS_LATENCY);
     localparam logic [12:0] MODE_REG = {3'b000, 1'b0, 2'b00, MODE_REG_CAS, 1'b0, 3'b000};

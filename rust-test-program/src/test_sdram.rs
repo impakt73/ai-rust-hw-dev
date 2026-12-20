@@ -145,18 +145,30 @@ fn test_halfword_rmw(base: u32) {
     expect_halfword(addr + 2, 0x5678);
 }
 
+fn row_bank_pattern(bank: u32, row: u32) -> u32 {
+    0xA5A5_5A5A ^ (bank << 24) ^ (row << 8)
+}
+
 fn test_row_bank_sweep(base: u32) {
     for bank in 0..BANK_COUNT {
         for row in 0..ROW_COUNT {
             let addr0 = base + bank * BANK_STRIDE + row * ROW_STRIDE;
             let addr255 = addr0 + LAST_WORD_COL_OFFSET;
-            let pattern0 = 0xA5A5_5A5A ^ (bank << 24) ^ (row << 8);
-            let pattern255 = !pattern0;
+            let pattern0 = row_bank_pattern(bank, row);
 
             write_word(addr0, pattern0);
+            write_word(addr255, !pattern0);
+        }
+    }
+
+    for bank in 0..BANK_COUNT {
+        for row in 0..ROW_COUNT {
+            let addr0 = base + bank * BANK_STRIDE + row * ROW_STRIDE;
+            let addr255 = addr0 + LAST_WORD_COL_OFFSET;
+            let pattern0 = row_bank_pattern(bank, row);
+
             expect_word(addr0, pattern0);
-            write_word(addr255, pattern255);
-            expect_word(addr255, pattern255);
+            expect_word(addr255, !pattern0);
         }
     }
 }

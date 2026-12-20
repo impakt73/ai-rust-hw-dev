@@ -4,6 +4,7 @@ module sdram_controller_test_harness #(
     parameter int unsigned CONTROLLER_CLK_FREQ_HZ = 133_000_000,
     parameter int unsigned CAS_LATENCY = 3,
     parameter int unsigned EXTRA_READ_LATENCY_CYCLES = 0,
+    parameter int unsigned BASE_READ_CAPTURE_STAGES = 0,
     parameter int unsigned INIT_DELAY_US = 10,
     parameter int unsigned BANK_ADDR_BITS = 2,
     parameter int unsigned ROW_ADDR_BITS = 13,
@@ -13,7 +14,10 @@ module sdram_controller_test_harness #(
     parameter bit INIT_DQM_HIGH = 1'b1,
     parameter bit AUTO_PRECHARGE_LAST = 1'b1,
     parameter int unsigned T_RAS_NS = 42,
-    parameter int unsigned T_RC_NS = 60
+    parameter int unsigned T_RC_NS = 60,
+    // Optional model-only timing overrides (0 means mirror controller parameters).
+    parameter int unsigned MODEL_T_RAS_NS = 0,
+    parameter int unsigned MODEL_T_RC_NS = 0
 ) (
     input  wire logic        controller_clk,
     input  wire logic        chip_clk,
@@ -31,7 +35,8 @@ module sdram_controller_test_harness #(
     output logic [7:0]       refresh_cmd_count,
     output logic [7:0]       protocol_error_count,
     output logic [7:0]       emr_write_count,
-    output logic [7:0]       init_refresh_cmd_count
+    output logic [7:0]       init_refresh_cmd_count,
+    output logic [7:0]       timing_error_count
 );
 
     localparam logic [2:0] CMD_ACT     = 3'b011;
@@ -40,12 +45,43 @@ module sdram_controller_test_harness #(
     localparam logic [2:0] CMD_PRECHG  = 3'b010;
     localparam logic [2:0] CMD_AUTOREF = 3'b001;
     localparam logic [2:0] CMD_LMR     = 3'b000;
+    localparam logic [2:0] CMD_NOP     = 3'b111;
 
     localparam int unsigned BANK_COUNT = 4;
     localparam int unsigned COL_HALFWORD_BITS = COL_WORD_BITS + 1;
     localparam int unsigned MAX_READ_PIPE = 8;
+    // Bounded behavioral memory model. Tests must keep the number of distinct
+    // written halfword keys within MODEL_ENTRIES; overflow is flagged as an error.
     localparam int unsigned MODEL_ENTRIES = 64;
     localparam int unsigned MODEL_IDX_WIDTH = 6;
+
+    function automatic int unsigned max_u(input int unsigned a, input int unsigned b);
+        if (a > b) begin
+            max_u = a;
+        end else begin
+            max_u = b;
+        end
+    endfunction
+
+    function automatic int unsigned ns_to_cycles_ceil(input int unsigned ns);
+        logic [63:0] numerator;
+        logic [63:0] quotient;
+        begin
+            numerator = ({32'd0, CONTROLLER_CLK_FREQ_HZ} * {32'd0, ns}) + 64'd1_000_000_000 - 64'd1;
+            quotient = numerator / 64'd1_000_000_000;
+            ns_to_cycles_ceil = quotient[31:0];
+        end
+    endfunction
+
+    localparam int unsigned MODEL_TRAS_NS = (MODEL_T_RAS_NS == 0) ? T_RAS_NS : MODEL_T_RAS_NS;
+    localparam int unsigned MODEL_TRC_NS = (MODEL_T_RC_NS == 0) ? T_RC_NS : MODEL_T_RC_NS;
+    localparam int unsigned TIMING_TRP_CYCLES = max_u(2, ns_to_cycles_ceil(18));
+    localparam int unsigned TIMING_TRCD_CYCLES = max_u(2, ns_to_cycles_ceil(18));
+    localparam int unsigned TIMING_TWR_CYCLES = max_u(2, ns_to_cycles_ceil(15));
+    localparam int unsigned TIMING_TRFC_CYCLES = max_u(2, ns_to_cycles_ceil(80));
+    localparam int unsigned TIMING_TRAS_CYCLES = max_u(2, ns_to_cycles_ceil(MODEL_TRAS_NS));
+    localparam int unsigned TIMING_TRC_CYCLES =
+        max_u(TIMING_TRAS_CYCLES, ns_to_cycles_ceil(MODEL_TRC_NS));
 
     logic        phy_cke;
     logic        phy_cas;
@@ -70,6 +106,16 @@ module sdram_controller_test_harness #(
     logic [15:0] mem_data [0:MODEL_ENTRIES-1];
     logic [MODEL_ENTRIES-1:0] mem_valid;
     logic [MODEL_IDX_WIDTH-1:0] alloc_ptr;
+
+    logic [31:0] cycle_counter;
+    logic [31:0] last_act_cycle [0:BANK_COUNT-1];
+    logic [31:0] last_precharge_cycle [0:BANK_COUNT-1];
+    logic [31:0] last_write_cycle [0:BANK_COUNT-1];
+    logic [31:0] last_autoref_cycle;
+    logic [BANK_COUNT-1:0] bank_act_seen;
+    logic [BANK_COUNT-1:0] bank_precharge_seen;
+    logic [BANK_COUNT-1:0] bank_write_seen;
+    logic autoref_seen;
 
     logic [12:0] write_active_row;
     logic [24:0] write_key;
@@ -162,6 +208,7 @@ module sdram_controller_test_harness #(
         .CONTROLLER_CLK_FREQ_HZ(CONTROLLER_CLK_FREQ_HZ),
         .CAS_LATENCY(CAS_LATENCY),
         .EXTRA_READ_LATENCY_CYCLES(EXTRA_READ_LATENCY_CYCLES),
+        .BASE_READ_CAPTURE_STAGES(BASE_READ_CAPTURE_STAGES),
         .INIT_DELAY_US(INIT_DELAY_US),
         .BANK_ADDR_BITS(BANK_ADDR_BITS),
         .ROW_ADDR_BITS(ROW_ADDR_BITS),
@@ -212,13 +259,26 @@ module sdram_controller_test_harness #(
             protocol_error_count <= '0;
             emr_write_count <= '0;
             init_refresh_cmd_count <= '0;
+            timing_error_count <= '0;
             access_started <= 1'b0;
             mode_register_written <= 1'b0;
             mem_valid <= '0;
             alloc_ptr <= '0;
+            cycle_counter <= '0;
+            last_autoref_cycle <= '0;
+            bank_act_seen <= '0;
+            bank_precharge_seen <= '0;
+            bank_write_seen <= '0;
+            autoref_seen <= 1'b0;
+            for (int unsigned bank = 0; bank < BANK_COUNT; bank++) begin
+                last_act_cycle[bank] <= '0;
+                last_precharge_cycle[bank] <= '0;
+                last_write_cycle[bank] <= '0;
+            end
             model_dq_oe <= 1'b0;
             model_dq_out <= '0;
         end else begin
+            cycle_counter <= cycle_counter + 1'b1;
             model_dq_oe <= read_valid_pipe[0];
             model_dq_out <= read_data_pipe[0];
 
@@ -229,14 +289,35 @@ module sdram_controller_test_harness #(
             read_valid_pipe[MAX_READ_PIPE - 1] <= 1'b0;
             read_data_pipe[MAX_READ_PIPE - 1] <= '0;
 
+            if (autoref_seen &&
+                ({phy_ras, phy_cas, phy_we} != CMD_NOP) &&
+                ({phy_ras, phy_cas, phy_we} != CMD_AUTOREF) &&
+                ((cycle_counter - last_autoref_cycle) < TIMING_TRFC_CYCLES)) begin
+                timing_error_count <= timing_error_count + 1'b1;
+            end
+
             unique case ({phy_ras, phy_cas, phy_we})
                 CMD_PRECHG: begin
                     if (phy_a[10]) begin
                         for (int unsigned bank = 0; bank < BANK_COUNT; bank++) begin
+                            if (active_row_valid[bank] &&
+                                bank_act_seen[bank] &&
+                                ((cycle_counter - last_act_cycle[bank]) < TIMING_TRAS_CYCLES)) begin
+                                timing_error_count <= timing_error_count + 1'b1;
+                            end
                             active_row_valid[bank] <= 1'b0;
+                            last_precharge_cycle[bank] <= cycle_counter;
+                            bank_precharge_seen[bank] <= 1'b1;
                         end
                     end else begin
+                        if (active_row_valid[int'(phy_ba)] &&
+                            bank_act_seen[int'(phy_ba)] &&
+                            ((cycle_counter - last_act_cycle[int'(phy_ba)]) < TIMING_TRAS_CYCLES)) begin
+                            timing_error_count <= timing_error_count + 1'b1;
+                        end
                         active_row_valid[int'(phy_ba)] <= 1'b0;
+                        last_precharge_cycle[int'(phy_ba)] <= cycle_counter;
+                        bank_precharge_seen[int'(phy_ba)] <= 1'b1;
                     end
                 end
 
@@ -247,13 +328,37 @@ module sdram_controller_test_harness #(
                           !mode_register_written))) begin
                         protocol_error_count <= protocol_error_count + 1'b1;
                     end
+                    if (bank_act_seen[int'(phy_ba)] &&
+                        ((cycle_counter - last_act_cycle[int'(phy_ba)]) < TIMING_TRC_CYCLES)) begin
+                        timing_error_count <= timing_error_count + 1'b1;
+                    end
+                    if (bank_precharge_seen[int'(phy_ba)] &&
+                        ((cycle_counter - last_precharge_cycle[int'(phy_ba)]) < TIMING_TRP_CYCLES)) begin
+                        timing_error_count <= timing_error_count + 1'b1;
+                    end
+                    if (bank_write_seen[int'(phy_ba)] &&
+                        ((cycle_counter - last_write_cycle[int'(phy_ba)]) <
+                         (TIMING_TWR_CYCLES + TIMING_TRP_CYCLES))) begin
+                        timing_error_count <= timing_error_count + 1'b1;
+                    end
                     active_row[int'(phy_ba)] <= phy_a;
                     active_row_valid[int'(phy_ba)] <= 1'b1;
+                    last_act_cycle[int'(phy_ba)] <= cycle_counter;
+                    bank_act_seen[int'(phy_ba)] <= 1'b1;
                     access_started <= 1'b1;
                 end
 
                 CMD_READ: begin
                     if (active_row_valid[int'(phy_ba)]) begin
+                        if (bank_act_seen[int'(phy_ba)] &&
+                            ((cycle_counter - last_act_cycle[int'(phy_ba)]) < TIMING_TRCD_CYCLES)) begin
+                            timing_error_count <= timing_error_count + 1'b1;
+                        end
+                        if (phy_a[10] &&
+                            bank_act_seen[int'(phy_ba)] &&
+                            ((cycle_counter - last_act_cycle[int'(phy_ba)]) < TIMING_TRAS_CYCLES)) begin
+                            timing_error_count <= timing_error_count + 1'b1;
+                        end
                         read_valid_pipe[read_slot] <= 1'b1;
                         read_data_pipe[read_slot] <= read_halfword(
                             phy_ba,
@@ -265,12 +370,23 @@ module sdram_controller_test_harness #(
                     end
                     if (phy_a[10]) begin
                         active_row_valid[int'(phy_ba)] <= 1'b0;
+                        last_precharge_cycle[int'(phy_ba)] <= cycle_counter;
+                        bank_precharge_seen[int'(phy_ba)] <= 1'b1;
                     end
                     read_cmd_count <= read_cmd_count + 1'b1;
                 end
 
                 CMD_WRITE: begin
                     if (active_row_valid[int'(phy_ba)]) begin
+                        if (bank_act_seen[int'(phy_ba)] &&
+                            ((cycle_counter - last_act_cycle[int'(phy_ba)]) < TIMING_TRCD_CYCLES)) begin
+                            timing_error_count <= timing_error_count + 1'b1;
+                        end
+                        if (phy_a[10] &&
+                            bank_act_seen[int'(phy_ba)] &&
+                            ((cycle_counter - last_act_cycle[int'(phy_ba)]) < TIMING_TRAS_CYCLES)) begin
+                            timing_error_count <= timing_error_count + 1'b1;
+                        end
                         if (write_match_found) begin
                             if (!phy_dqm[0]) begin
                                 mem_data[write_match_idx][7:0] <= phy_dq[7:0];
@@ -279,6 +395,9 @@ module sdram_controller_test_harness #(
                                 mem_data[write_match_idx][15:8] <= phy_dq[15:8];
                             end
                         end else begin
+                            if (!write_free_found) begin
+                                protocol_error_count <= protocol_error_count + 1'b1;
+                            end
                             mem_key[write_free_idx] <= write_key;
                             mem_valid[write_free_idx] <= 1'b1;
                             if (!phy_dqm[0]) begin
@@ -296,13 +415,28 @@ module sdram_controller_test_harness #(
                     end else begin
                         protocol_error_count <= protocol_error_count + 1'b1;
                     end
+                    last_write_cycle[int'(phy_ba)] <= cycle_counter;
+                    bank_write_seen[int'(phy_ba)] <= 1'b1;
                     if (phy_a[10]) begin
                         active_row_valid[int'(phy_ba)] <= 1'b0;
+                        last_precharge_cycle[int'(phy_ba)] <= cycle_counter;
+                        bank_precharge_seen[int'(phy_ba)] <= 1'b1;
                     end
                     write_cmd_count <= write_cmd_count + 1'b1;
                 end
 
                 CMD_AUTOREF: begin
+                    if (autoref_seen &&
+                        ((cycle_counter - last_autoref_cycle) < TIMING_TRFC_CYCLES)) begin
+                        timing_error_count <= timing_error_count + 1'b1;
+                    end
+                    for (int unsigned bank = 0; bank < BANK_COUNT; bank++) begin
+                        if (active_row_valid[bank]) begin
+                            protocol_error_count <= protocol_error_count + 1'b1;
+                        end
+                    end
+                    last_autoref_cycle <= cycle_counter;
+                    autoref_seen <= 1'b1;
                     refresh_cmd_count <= refresh_cmd_count + 1'b1;
                     if (!access_started) begin
                         init_refresh_cmd_count <= init_refresh_cmd_count + 1'b1;
@@ -349,7 +483,8 @@ module sdram_controller_test_wrapper (
     output logic [7:0]       refresh_cmd_count,
     output logic [7:0]       protocol_error_count,
     output logic [7:0]       emr_write_count,
-    output logic [7:0]       init_refresh_cmd_count
+    output logic [7:0]       init_refresh_cmd_count,
+    output logic [7:0]       timing_error_count
 );
     sdram_controller_test_harness #(
         .CONTROLLER_CLK_FREQ_HZ(133_000_000),
@@ -376,7 +511,8 @@ module sdram_controller_cas2_test_wrapper (
     output logic [7:0]       refresh_cmd_count,
     output logic [7:0]       protocol_error_count,
     output logic [7:0]       emr_write_count,
-    output logic [7:0]       init_refresh_cmd_count
+    output logic [7:0]       init_refresh_cmd_count,
+    output logic [7:0]       timing_error_count
 );
     sdram_controller_test_harness #(
         .CONTROLLER_CLK_FREQ_HZ(133_000_000),
@@ -403,7 +539,8 @@ module sdram_controller_extra_latency_test_wrapper (
     output logic [7:0]       refresh_cmd_count,
     output logic [7:0]       protocol_error_count,
     output logic [7:0]       emr_write_count,
-    output logic [7:0]       init_refresh_cmd_count
+    output logic [7:0]       init_refresh_cmd_count,
+    output logic [7:0]       timing_error_count
 );
     sdram_controller_test_harness #(
         .CONTROLLER_CLK_FREQ_HZ(133_000_000),
@@ -430,7 +567,8 @@ module sdram_controller_100mhz_test_wrapper (
     output logic [7:0]       refresh_cmd_count,
     output logic [7:0]       protocol_error_count,
     output logic [7:0]       emr_write_count,
-    output logic [7:0]       init_refresh_cmd_count
+    output logic [7:0]       init_refresh_cmd_count,
+    output logic [7:0]       timing_error_count
 );
     sdram_controller_test_harness #(
         .CONTROLLER_CLK_FREQ_HZ(100_000_000),
@@ -457,7 +595,8 @@ module sdram_controller_w9825_test_wrapper (
     output logic [7:0]       refresh_cmd_count,
     output logic [7:0]       protocol_error_count,
     output logic [7:0]       emr_write_count,
-    output logic [7:0]       init_refresh_cmd_count
+    output logic [7:0]       init_refresh_cmd_count,
+    output logic [7:0]       timing_error_count
 );
     sdram_controller_test_harness #(
         .CONTROLLER_CLK_FREQ_HZ(50_000_000),
@@ -493,7 +632,8 @@ module sdram_controller_no_precharge_test_wrapper (
     output logic [7:0]       refresh_cmd_count,
     output logic [7:0]       protocol_error_count,
     output logic [7:0]       emr_write_count,
-    output logic [7:0]       init_refresh_cmd_count
+    output logic [7:0]       init_refresh_cmd_count,
+    output logic [7:0]       timing_error_count
 );
     sdram_controller_test_harness #(
         .CONTROLLER_CLK_FREQ_HZ(50_000_000),
@@ -509,6 +649,43 @@ module sdram_controller_no_precharge_test_wrapper (
         .AUTO_PRECHARGE_LAST(1'b0),
         .T_RAS_NS(42),
         .T_RC_NS(60)
+    ) dut (.*);
+endmodule
+module sdram_controller_timing_violation_test_wrapper (
+    input  wire logic        controller_clk,
+    input  wire logic        chip_clk,
+    input  wire logic        sample_clk,
+    input  wire logic        rst,
+    input  wire logic        word_rd,
+    input  wire logic        word_wr,
+    input  wire logic [23:0] word_addr,
+    input  wire logic [31:0] word_data,
+    output logic [31:0]      word_q,
+    output logic             word_busy,
+    output logic [12:0]      loaded_mode_reg,
+    output logic [7:0]       read_cmd_count,
+    output logic [7:0]       write_cmd_count,
+    output logic [7:0]       refresh_cmd_count,
+    output logic [7:0]       protocol_error_count,
+    output logic [7:0]       emr_write_count,
+    output logic [7:0]       init_refresh_cmd_count,
+    output logic [7:0]       timing_error_count
+);
+    sdram_controller_test_harness #(
+        .CONTROLLER_CLK_FREQ_HZ(50_000_000),
+        .CAS_LATENCY(3),
+        .EXTRA_READ_LATENCY_CYCLES(0),
+        .INIT_DELAY_US(10),
+        .BANK_ADDR_BITS(2),
+        .ROW_ADDR_BITS(13),
+        .COL_WORD_BITS(8),
+        .USE_EXTENDED_MODE_REG(1'b0),
+        .INIT_REFRESH_COUNT(8),
+        .INIT_DQM_HIGH(1'b1),
+        .AUTO_PRECHARGE_LAST(1'b1),
+        .T_RAS_NS(42),
+        .T_RC_NS(60),
+        .MODEL_T_RAS_NS(200)
     ) dut (.*);
 endmodule
 /* verilator lint_on MULTITOP */
