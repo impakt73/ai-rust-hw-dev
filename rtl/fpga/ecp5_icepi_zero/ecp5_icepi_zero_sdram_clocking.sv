@@ -29,8 +29,7 @@ module ecp5_icepi_zero_sdram_clocking #(
     output logic             sample_clk,
     output logic             sdram_clk,
     output logic             ctrl_rst,
-    output logic             reset_clean,
-    output logic             pll_locked_out
+    output logic             reset_clean
 );
 
     logic combined_rst;
@@ -43,7 +42,6 @@ module ecp5_icepi_zero_sdram_clocking #(
             assign sample_clk = SAMPLE_CLK_INVERTED ? ~clk : clk;
             assign ctrl_rst = combined_rst;
             assign reset_clean = rst_board;
-            assign pll_locked_out = 1'b1;
 
             ODDRX1F sdram_clk_oddr (
                 .SCLK(clk),
@@ -94,7 +92,6 @@ module ecp5_icepi_zero_sdram_clocking #(
             assign sample_clk =
                 SAMPLE_CLK_INVERTED ? ~pll_clk_o[2] : pll_clk_o[2];
             assign reset_clean = rst_board | ~pll_locked_board_sync;
-            assign pll_locked_out = pll_locked_board_sync;
 
             ff_sync #(
                 .STAGES(2),

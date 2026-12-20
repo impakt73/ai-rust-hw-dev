@@ -69,7 +69,6 @@ module ecp5_icepi_zero_top #(
     logic sdram_forwarded_clk;
     logic sdram_ctrl_rst;
     logic board_reset_gated;
-    logic pll_locked;
 
     ecp5_icepi_zero_sdram_clocking #(
         .USE_PLL(SDRAM_USE_PLL),
@@ -90,8 +89,7 @@ module ecp5_icepi_zero_top #(
         .sample_clk(sdram_sample_clk),
         .sdram_clk(sdram_forwarded_clk),
         .ctrl_rst(sdram_ctrl_rst),
-        .reset_clean(board_reset_gated),
-        .pll_locked_out(pll_locked)
+        .reset_clean(board_reset_gated)
     );
 
     assign sdram_clk = sdram_forwarded_clk;
