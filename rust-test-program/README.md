@@ -34,12 +34,32 @@ cp target/riscv32imafc-unknown-none-elf/release/rust_test ../test_programs/rust_
 
 ## Testing
 
+### In the simulator
+
 The cpu-sim crate includes a test that runs the prebuilt ELF file from `test_programs/rust_test.elf`:
 
 ```bash
 cd ..
 cargo test --package cpu-sim test_rust_bare_metal_elf
 ```
+
+### On FPGA hardware
+
+Test programs in this crate (such as `test_sdram`) can also run directly on a
+connected iCE Pi Zero board. Build the binary and run it headlessly with
+`fpga-host`:
+
+```bash
+cargo build --release --bin test_sdram
+cargo run -p fpga-host -- run \
+  --device /dev/ttyUSB0 \
+  --elf target/riscv32imafc-unknown-none-elf/release/test_sdram \
+  --timeout 120
+```
+
+This requires the FPGA bitstream to be programmed first. See
+[rtl/fpga/README.md](../rtl/fpga/README.md) for the full
+build/program/run workflow, including board detection and interactive TUI use.
 
 ## Implementation Details
 

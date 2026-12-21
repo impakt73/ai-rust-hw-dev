@@ -56,6 +56,20 @@ sudo make program
 sudo openFPGALoader -b icepi-zero -m build/ecp5_icepi_zero/riscv_fpga.bit
 ```
 
+`sudo` is only needed if your user lacks udev permission for the JTAG cable.
+If you already have a udev rule (or are in the `dialout`/`plugdev` group with
+the right rules), the same command works without `sudo`.
+
+### Find the connected board
+
+Confirm the board is detected over JTAG and note the serial device for the
+host link:
+
+```bash
+openFPGALoader -b icepi-zero --detect   # should report Lattice ECP5, LFE5U-25
+ls /dev/ttyUSB*                          # host UART typically shows up as /dev/ttyUSB0
+```
+
 ### Run a test ELF on the board
 
 Use `fpga-host` to load and run a bare-metal ELF over the board UART link. From the repository root, first build the test program if needed:
@@ -82,7 +96,7 @@ For interactive use, start the TUI and enter `help` to list shell commands (`loa
 cargo run -p fpga-host -- fpga --device /dev/ttyUSB0 --baud 1000000
 ```
 
-Use `cargo run -p fpga-host -- --help` or `cargo run -p fpga-host -- run --help` for all CLI options. Adjust `--device` and `--baud` for the connected board (the default baud rate is 1,000,000).
+Use `cargo run -p fpga-host -- --help` or `cargo run -p fpga-host -- run --help` for all CLI options. Adjust `--device` and `--baud` for the connected board (the default baud rate is 1,000,000). See [fpga-host/README.md](../../fpga-host/README.md) for the interactive TUI command list.
 
 ## Standardized FPGA stats
 
