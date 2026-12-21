@@ -313,7 +313,23 @@ cargo test
 - First test run is slow (~15-30 seconds) due to Verilator compilation
 - Subsequent runs are fast (~1-2 seconds) due to caching
 
+**FPGA Hardware Workflow (iCE Pi Zero, default target):**
+```bash
+# 1. Build the bitstream and program the board (Yosys + nextpnr + openFPGALoader)
+cd rtl/fpga && make TARGET=ecp5_icepi_zero program
+
+# 2. Build a bare-metal test program and run it on the board headlessly
+cd ../..
+(cd rust-test-program && cargo build --release --bin test_sdram)
+cargo run -p fpga-host -- run \
+  --device /dev/ttyUSB0 \
+  --elf rust-test-program/target/riscv32imafc-unknown-none-elf/release/test_sdram \
+  --timeout 120
+```
+`fpga-host run` exits 0 only when the program reports `SUCCESS_CODE` (0x2a).
+See **[rtl/fpga/README.md](rtl/fpga/README.md)** for board detection,
+interactive TUI use, and other supported targets.
+
 ---
 
-**Last Updated:** 2026-02-22  
 **Maintained by:** GitHub Copilot Custom Agents
