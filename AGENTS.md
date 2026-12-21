@@ -332,5 +332,4 @@ interactive TUI use, and other supported targets.
 
 ---
 
-**Last Updated:** 2026-02-22  
 **Maintained by:** GitHub Copilot Custom Agents

@@ -40,7 +40,8 @@ cargo run -p fpga-host -- fpga --device /dev/ttyUSB0 --baud 1000000
 Inside the TUI, type `help` for the command list. Available shell commands:
 
 - `status` — show current device connection status
-- `connect` / `disconnect` — (dis)connect to a device runtime
+- `connect fpga <device> [baud]` / `connect sim` — (dis)connect to a device runtime
+- `disconnect` — close the current device connection
 - `loadelf <path>` — load an ELF file into memory
 - `loadmem <address> <path>` — load a raw binary at an address
 - `dumpmem <address> <size> <path>` — dump a memory region to disk

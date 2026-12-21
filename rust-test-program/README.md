@@ -50,10 +50,10 @@ connected iCE Pi Zero board. Build the binary and run it headlessly with
 `fpga-host`:
 
 ```bash
-cargo build --release --bin test_sdram
+(cd rust-test-program && cargo build --release --bin test_sdram)
 cargo run -p fpga-host -- run \
   --device /dev/ttyUSB0 \
-  --elf target/riscv32imafc-unknown-none-elf/release/test_sdram \
+  --elf rust-test-program/target/riscv32imafc-unknown-none-elf/release/test_sdram \
   --timeout 120
 ```
 
