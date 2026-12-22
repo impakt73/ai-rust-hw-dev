@@ -7,6 +7,7 @@ subcommands:
 | Subcommand | Purpose |
 |------------|---------|
 | `run`      | Headless: load an ELF, boot the CPU, and wait for tohost termination or halt. Exits 0 only on `SUCCESS_CODE` (0x2a). Suitable for CI-style scripts. |
+| `uart-bench` | Headless bidirectional UART integrity benchmark: writes pseudorandom data and verifies readback over the serial host link. |
 | `fpga`     | Interactive terminal UI (ratatui) with a scrolling log and command shell. |
 | `sim`      | Interactive TUI backed by the software simulator instead of hardware. |
 
@@ -30,6 +31,23 @@ cargo run -p fpga-host -- run \
   --elf rust-test-program/target/riscv32imafc-unknown-none-elf/release/test_sdram \
   --timeout 120
 ```
+
+## UART integrity benchmark
+
+The FPGA bitstream's compiled baud rate must match `--baud`. The benchmark
+writes pseudorandom words to the RTL SRAM, reads them back, and verifies every
+byte; it exits nonzero on any timeout, mismatch, or short response.
+
+```bash
+cargo run -p fpga-host -- uart-bench \
+  --device /dev/ttyUSB0 \
+  --baud 3000000 \
+  --size 8192 \
+  --iterations 16
+```
+
+`--address` defaults to the RTL SRAM base `0x70000000`; `--size` must be a
+nonzero multiple of 4 and fit within the chosen region.
 
 ## Interactive TUI
 
