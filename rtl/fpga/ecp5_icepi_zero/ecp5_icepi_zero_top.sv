@@ -5,7 +5,7 @@
 module ecp5_icepi_zero_top #(
     parameter bit ENABLE_M_EXT = 1'b1,
     parameter bit ENABLE_F_EXT = 1'b0,
-    parameter int BAUD_RATE = 1_000_000,
+    parameter int BAUD_RATE = 3_000_000,
     parameter int unsigned SDRAM_CAS_LATENCY = 3
 ) (
     input wire logic clk,

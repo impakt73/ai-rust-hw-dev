@@ -7,6 +7,7 @@
 mod app;
 mod headless;
 mod shell;
+mod uart_bench;
 mod ui;
 
 use app::{create_fifo_device, format_timeout_duration, App};
@@ -81,13 +82,44 @@ enum RuntimeArgs {
         #[arg(long, default_value_t = 60, value_parser = clap::value_parser!(u64).range(1..))]
         timeout: u64,
     },
+    /// Run a bidirectional UART data-integrity benchmark against an FPGA
+    UartBench {
+        /// Path to the device (e.g., /dev/ttyUSB0)
+        #[arg(short = 'd', long)]
+        device: PathBuf,
+
+        /// Baud rate for device communication
+        #[arg(short, long, default_value_t = 1_000_000, value_parser = clap::value_parser!(u32).range(1..))]
+        baud: u32,
+
+        /// Memory address used for benchmark traffic (hex, must include 0x prefix)
+        #[arg(long, default_value = "0x70000000", value_parser = parse_hex)]
+        address: u32,
+
+        /// Number of bytes written and verified per iteration (multiple of 4)
+        #[arg(long, default_value_t = 8192, value_parser = clap::value_parser!(u32).range(4..))]
+        size: u32,
+
+        /// Number of write/read verification iterations
+        #[arg(long, default_value_t = 16, value_parser = clap::value_parser!(u32).range(1..))]
+        iterations: u32,
+    },
+}
+
+fn parse_hex(s: &str) -> Result<u32, String> {
+    let trimmed = s.trim();
+    let hex = trimmed
+        .strip_prefix("0x")
+        .or_else(|| trimmed.strip_prefix("0X"))
+        .ok_or_else(|| format!("Invalid hex number '{s}': expected 0x prefix"))?;
+    u32::from_str_radix(hex, 16).map_err(|e| format!("Invalid hex number '{s}': {e}"))
 }
 
 fn main() -> io::Result<()> {
     // Parse CLI arguments
     let args = Args::parse();
 
-    // Handle headless mode before any terminal/TUI initialization.
+    // Handle headless modes before any terminal/TUI initialization.
     if let Some(RuntimeArgs::Run {
         device,
         baud,
@@ -99,6 +131,24 @@ fn main() -> io::Result<()> {
             Ok(()) => 0,
             Err(e) => {
                 eprintln!("fpga-host run error: {e}");
+                1
+            }
+        };
+        std::process::exit(exit_code);
+    }
+
+    if let Some(RuntimeArgs::UartBench {
+        device,
+        baud,
+        address,
+        size,
+        iterations,
+    }) = &args.runtime
+    {
+        let exit_code = match uart_bench::run(device, *baud, *address, *size, *iterations) {
+            Ok(()) => 0,
+            Err(e) => {
+                eprintln!("fpga-host uart-bench error: {e}");
                 1
             }
         };
@@ -162,8 +212,8 @@ fn run_app(mut terminal: DefaultTerminal, args: Args) -> io::Result<()> {
                     memory_latency_cycles,
                 },
             },
-            RuntimeArgs::Run { .. } => {
-                unreachable!("headless run mode is handled before TUI initialization")
+            RuntimeArgs::Run { .. } | RuntimeArgs::UartBench { .. } => {
+                unreachable!("headless modes are handled before TUI initialization")
             }
         };
         let (fifo_reg, fifo_rx) = create_fifo_device();
