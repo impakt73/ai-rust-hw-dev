@@ -375,6 +375,12 @@ pub struct SineTableTestWrapper;
 )]
 pub struct ToneGeneratorTestWrapper;
 
+#[verilog(
+    src = "../rtl/common/wrappers/video_line_buffer_test_wrapper.sv",
+    name = "video_line_buffer_test_wrapper"
+)]
+pub struct VideoLineBufferTestWrapper;
+
 // Helper function to determine RTL path
 fn get_rtl_path() -> &'static str {
     if std::path::Path::new("rtl/common/top.sv").is_file() {
@@ -442,6 +448,7 @@ pub fn create_cpu_runtime() -> Result<VerilatorRuntime, Box<dyn std::error::Erro
         "primitives/bus_cdc_bridge.sv",
         "primitives/video_sync.sv",
         "primitives/tile_lookup_pipe.sv",
+        "primitives/video_line_buffer.sv",
         "primitives/sine_table.sv",
         "primitives/tone_generator.sv",
         "cpu/cpu.sv",               // CPU core
@@ -852,5 +859,15 @@ pub fn create_tone_generator_runtime() -> Result<VerilatorRuntime, Box<dyn std::
         "primitives/sine_table.sv",
         "primitives/tone_generator.sv",
         "wrappers/tone_generator_test_wrapper.sv",
+    ])
+}
+
+pub fn create_video_line_buffer_runtime() -> Result<VerilatorRuntime, Box<dyn std::error::Error>> {
+    create_runtime(&[
+        "primitives/ff_sync.sv",
+        "primitives/cdc_handshake.sv",
+        "memory/sync_dpram.sv",
+        "primitives/video_line_buffer.sv",
+        "wrappers/video_line_buffer_test_wrapper.sv",
     ])
 }
