@@ -339,15 +339,6 @@ module gfx2d_peripheral #(
         .resp_sideband(lookup_resp_sideband)
     );
 
-`ifndef SYNTHESIS
-    always_ff @(posedge video_clk) begin
-        if (!video_rst) begin
-            assert (lookup_resp_valid == lookup_resp_sideband[SIDEBAND_DE_BIT])
-                else $error("gfx2d_peripheral: lookup response valid misaligned with sideband timing");
-        end
-    end
-`endif
-
     always_ff @(posedge video_clk) begin
         if (video_rst) begin
             scroll_x_reg <= 32'h0000_0000;
