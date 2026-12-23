@@ -101,6 +101,10 @@ module video_line_buffer #(
 
     localparam int unsigned X_WIDTH = (LINE_WIDTH <= 1) ? 1 : $clog2(LINE_WIDTH);
     localparam int unsigned ADDR_WIDTH = (LINE_WIDTH <= 1) ? 1 : $clog2(LINE_WIDTH);
+    // One extra bit so the limit is representable even when LINE_WIDTH is a
+    // power of two (e.g. X_WIDTH=8, LINE_WIDTH=256 -> 9'd256).
+    localparam int unsigned LIMIT_WIDTH = X_WIDTH + 1;
+    localparam logic [X_WIDTH:0] LINE_WIDTH_LIMIT = LIMIT_WIDTH'(LINE_WIDTH);
 
 `ifndef SYNTHESIS
     initial begin
@@ -154,13 +158,13 @@ module video_line_buffer #(
     assign rd_underrun = rd_underrun_reg;
 
     assign wr_slot_ok = wr_slot_writable[wr_slot];
-    assign wr_addr_in_range = (int'(wr_x) < LINE_WIDTH);
+    assign wr_addr_in_range = ({1'b0, wr_x} < LINE_WIDTH_LIMIT);
     assign wr_do_write = wr_valid && wr_slot_ok && wr_addr_in_range;
     assign wr_commit_ok = wr_line_commit && wr_slot_ok;
     assign wr_addr = ADDR_WIDTH'(wr_x);
 
     assign rd_slot_ok = rd_slot_ready[rd_slot];
-    assign rd_addr_in_range = (int'(rd_x) < LINE_WIDTH);
+    assign rd_addr_in_range = ({1'b0, rd_x} < LINE_WIDTH_LIMIT);
     assign rd_issue = rd_en && rd_slot_ok && rd_addr_in_range;
     assign rd_addr = ADDR_WIDTH'(rd_x);
 
