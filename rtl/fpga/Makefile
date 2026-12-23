@@ -21,7 +21,7 @@ RTL_SOURCES = \
 	$(RTL_DIR)/primitives/ff_sync.sv \
 	$(RTL_DIR)/primitives/phase_accumulator.sv \
 	$(RTL_DIR)/primitives/activity_indicator.sv \
-	$(RTL_DIR)/primitives/bitmap_text_renderer.sv \
+	$(RTL_DIR)/primitives/tile_lookup_pipe.sv \
 	$(RTL_DIR)/primitives/bus_cdc_bridge.sv \
 	$(RTL_DIR)/primitives/cdc_handshake.sv \
 	$(RTL_DIR)/primitives/sine_table.sv \

@@ -44,9 +44,12 @@ module gfx2d_peripheral #(
     localparam logic [15:0] FONT_BASE_OFFSET = 16'h2000;
     localparam logic [15:0] PALETTE_BASE_OFFSET = 16'h6000;
     localparam logic [63:0] PERIPHERAL_APERTURE_BYTES = 64'd65536;
-    // bitmap_text_renderer contributes 8 cycles to video_rgb, then this module
-    // registers all four video outputs together for the final aligned stage.
-    localparam int unsigned VIDEO_SIGNAL_DELAY_CYCLES = 8;
+    // Video timing rides through tile_lookup_pipe's sideband alongside the
+    // pixel lookup, so this module does not need to mirror the pipeline depth.
+    localparam int unsigned LOOKUP_SIDEBAND_WIDTH = 3;
+    localparam int unsigned SIDEBAND_DE_BIT = 0;
+    localparam int unsigned SIDEBAND_HS_BIT = 1;
+    localparam int unsigned SIDEBAND_VS_BIT = 2;
     localparam int unsigned ACTIVE_X_WIDTH =
         (VIDEO_ACTIVE_WIDTH <= 1) ? 1 : $clog2(VIDEO_ACTIVE_WIDTH);
     localparam int unsigned ACTIVE_Y_WIDTH =
@@ -114,27 +117,24 @@ module gfx2d_peripheral #(
     logic [ACTIVE_X_WIDTH-1:0] sync_active_x;
     logic [ACTIVE_Y_WIDTH-1:0] sync_active_y;
     logic [CHARMAP_ADDR_WIDTH-1:0] char_ram_waddr;
-    logic [CHARMAP_ADDR_WIDTH-1:0] char_ram_raddr;
     logic [7:0] char_ram_wdata;
     logic       char_ram_we;
     logic [CHARMAP_ADDR_WIDTH-1:0] char_mem_addr;
     logic [7:0] char_mem_rdata;
     logic [FONT_ADDR_WIDTH-1:0] font_ram_waddr;
-    logic [FONT_ADDR_WIDTH-1:0] font_ram_raddr;
     logic [7:0] font_ram_wdata;
     logic       font_ram_we;
     logic [FONT_ADDR_WIDTH-1:0] font_mem_addr;
     logic [7:0] font_mem_rdata;
     logic [PALETTE_ADDR_WIDTH-1:0] palette_ram_waddr;
-    logic [PALETTE_ADDR_WIDTH-1:0] palette_ram_raddr;
     logic [23:0] palette_ram_wdata;
     logic        palette_ram_we;
     logic [7:0] palette_mem_addr;
     logic [23:0] palette_mem_rdata;
+    logic       lookup_resp_valid;
     logic [23:0] renderer_video_rgb;
-    logic [VIDEO_SIGNAL_DELAY_CYCLES-1:0] video_de_pipe;
-    logic [VIDEO_SIGNAL_DELAY_CYCLES-1:0] video_hs_pipe;
-    logic [VIDEO_SIGNAL_DELAY_CYCLES-1:0] video_vs_pipe;
+    logic [LOOKUP_SIDEBAND_WIDTH-1:0] lookup_req_sideband;
+    logic [LOOKUP_SIDEBAND_WIDTH-1:0] lookup_resp_sideband;
 
 `ifndef SYNTHESIS
     initial begin
@@ -183,19 +183,24 @@ module gfx2d_peripheral #(
     assign char_ram_we = periph_mem_a_handshake && periph_mem_a_we && periph_char_map_access;
     assign char_ram_waddr = CHARMAP_ADDR_WIDTH'(periph_addr_offset - CHAR_MAP_BASE_OFFSET);
     assign char_ram_wdata = periph_mem_a_wdata[7:0];
-    assign char_ram_raddr = char_mem_addr;
 
     assign font_ram_we = periph_mem_a_handshake && periph_mem_a_we && periph_font_access;
     assign font_ram_waddr = FONT_ADDR_WIDTH'(periph_addr_offset - FONT_BASE_OFFSET);
     assign font_ram_wdata = periph_mem_a_wdata[7:0];
-    assign font_ram_raddr = font_mem_addr;
 
     assign palette_ram_we = periph_mem_a_handshake && periph_mem_a_we && periph_palette_access;
     assign palette_ram_waddr = PALETTE_ADDR_WIDTH'((periph_addr_offset - PALETTE_BASE_OFFSET) >> 2);
     assign palette_ram_wdata = periph_mem_a_wdata[23:0];
-    assign palette_ram_raddr = palette_mem_addr;
 
     assign video_skip = 1'b0;
+
+    // Normalize sync signals to active-high pulses so the sideband pipeline's
+    // zero reset state corresponds to idle sync levels for either polarity.
+    assign lookup_req_sideband = {
+        (sync_video_vs == VIDEO_VSYNC_ACTIVE_HIGH),
+        (sync_video_hs == VIDEO_HSYNC_ACTIVE_HIGH),
+        sync_video_de
+    };
 
     ff_sync #(
         .STAGES(BUS_CDC_SYNC_STAGES),
@@ -276,7 +281,7 @@ module gfx2d_peripheral #(
         .we(char_ram_we),
         .waddr(char_ram_waddr),
         .wdata(char_ram_wdata),
-        .raddr(char_ram_raddr),
+        .raddr(char_mem_addr),
         .rdata(char_mem_rdata)
     );
 
@@ -289,7 +294,7 @@ module gfx2d_peripheral #(
         .we(font_ram_we),
         .waddr(font_ram_waddr),
         .wdata(font_ram_wdata),
-        .raddr(font_ram_raddr),
+        .raddr(font_mem_addr),
         .rdata(font_mem_rdata)
     );
 
@@ -302,31 +307,36 @@ module gfx2d_peripheral #(
         .we(palette_ram_we),
         .waddr(palette_ram_waddr),
         .wdata(palette_ram_wdata),
-        .raddr(palette_ram_raddr),
+        .raddr(palette_mem_addr),
         .rdata(palette_mem_rdata)
     );
 
-    bitmap_text_renderer #(
+    tile_lookup_pipe #(
         .ACTIVE_WIDTH(VIDEO_ACTIVE_WIDTH),
         .ACTIVE_HEIGHT(VIDEO_ACTIVE_HEIGHT),
         .TILE_WIDTH(TILE_WIDTH),
         .TILE_HEIGHT(TILE_HEIGHT),
         .TILE_COLUMNS(TILE_COLUMNS),
-        .TILE_ROWS(TILE_ROWS)
-    ) u_bitmap_text_renderer (
+        .TILE_ROWS(TILE_ROWS),
+        .SIDEBAND_WIDTH(LOOKUP_SIDEBAND_WIDTH)
+    ) u_tile_lookup_pipe (
         .clk(video_clk),
         .rst(video_rst),
-        .screen_x(sync_active_x),
-        .screen_y(sync_active_y),
-        .scroll_x(renderer_scroll_x),
-        .scroll_y(renderer_scroll_y),
+        .req_valid(sync_video_de),
+        .req_x(sync_active_x),
+        .req_y(sync_active_y),
+        .req_scroll_x(renderer_scroll_x),
+        .req_scroll_y(renderer_scroll_y),
+        .req_sideband(lookup_req_sideband),
         .char_mem_addr(char_mem_addr),
         .char_mem_rdata(char_mem_rdata),
         .font_mem_addr(font_mem_addr),
         .font_mem_rdata(font_mem_rdata),
         .palette_mem_addr(palette_mem_addr),
         .palette_mem_rdata(palette_mem_rdata),
-        .video_rgb(renderer_video_rgb)
+        .resp_valid(lookup_resp_valid),
+        .resp_rgb(renderer_video_rgb),
+        .resp_sideband(lookup_resp_sideband)
     );
 
     always_ff @(posedge video_clk) begin
@@ -339,22 +349,18 @@ module gfx2d_peripheral #(
             renderer_scroll_x <= '0;
             renderer_scroll_y <= '0;
             response_pending <= 1'b0;
-            video_de_pipe <= '0;
-            video_hs_pipe <= {VIDEO_SIGNAL_DELAY_CYCLES{~VIDEO_HSYNC_ACTIVE_HIGH}};
-            video_vs_pipe <= {VIDEO_SIGNAL_DELAY_CYCLES{~VIDEO_VSYNC_ACTIVE_HIGH}};
             video_de <= 1'b0;
             video_hs <= ~VIDEO_HSYNC_ACTIVE_HIGH;
             video_vs <= ~VIDEO_VSYNC_ACTIVE_HIGH;
             video_rgb <= 24'h00_00_00;
         end else begin
-            video_de_pipe <= {video_de_pipe[VIDEO_SIGNAL_DELAY_CYCLES-2:0], sync_video_de};
-            video_hs_pipe <= {video_hs_pipe[VIDEO_SIGNAL_DELAY_CYCLES-2:0], sync_video_hs};
-            video_vs_pipe <= {video_vs_pipe[VIDEO_SIGNAL_DELAY_CYCLES-2:0], sync_video_vs};
-            video_de <= video_de_pipe[VIDEO_SIGNAL_DELAY_CYCLES-1];
-            video_hs <= video_hs_pipe[VIDEO_SIGNAL_DELAY_CYCLES-1];
-            video_vs <= video_vs_pipe[VIDEO_SIGNAL_DELAY_CYCLES-1];
+            video_de <= lookup_resp_sideband[SIDEBAND_DE_BIT];
+            video_hs <= lookup_resp_sideband[SIDEBAND_HS_BIT] ?
+                VIDEO_HSYNC_ACTIVE_HIGH : ~VIDEO_HSYNC_ACTIVE_HIGH;
+            video_vs <= lookup_resp_sideband[SIDEBAND_VS_BIT] ?
+                VIDEO_VSYNC_ACTIVE_HIGH : ~VIDEO_VSYNC_ACTIVE_HIGH;
             video_rgb <=
-                (renderer_video_enable && video_de_pipe[VIDEO_SIGNAL_DELAY_CYCLES-1]) ?
+                (renderer_video_enable && lookup_resp_valid) ?
                 renderer_video_rgb :
                 24'h00_00_00;
 

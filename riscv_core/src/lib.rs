@@ -340,10 +340,22 @@ pub struct VideoSyncWrapper;
 pub struct VideoSyncMinimalWrapper;
 
 #[verilog(
-    src = "../rtl/common/wrappers/bitmap_text_renderer_test_wrapper.sv",
-    name = "bitmap_text_renderer_test_wrapper"
+    src = "../rtl/common/wrappers/tile_lookup_pipe_test_wrapper.sv",
+    name = "tile_lookup_pipe_test_wrapper"
 )]
-pub struct BitmapTextRendererTestWrapper;
+pub struct TileLookupPipeTestWrapper;
+
+#[verilog(
+    src = "../rtl/common/wrappers/tile_lookup_pipe_test_wrapper.sv",
+    name = "tile_lookup_pipe_mem_latency1_test_wrapper"
+)]
+pub struct TileLookupPipeMemLatency1TestWrapper;
+
+#[verilog(
+    src = "../rtl/common/wrappers/tile_lookup_pipe_test_wrapper.sv",
+    name = "tile_lookup_pipe_mem_latency3_test_wrapper"
+)]
+pub struct TileLookupPipeMemLatency3TestWrapper;
 
 #[verilog(
     src = "../rtl/common/wrappers/sys_led_controller_wrapper.sv",
@@ -429,7 +441,7 @@ pub fn create_cpu_runtime() -> Result<VerilatorRuntime, Box<dyn std::error::Erro
         "primitives/cdc_handshake.sv",
         "primitives/bus_cdc_bridge.sv",
         "primitives/video_sync.sv",
-        "primitives/bitmap_text_renderer.sv",
+        "primitives/tile_lookup_pipe.sv",
         "primitives/sine_table.sv",
         "primitives/tone_generator.sv",
         "cpu/cpu.sv",               // CPU core
@@ -691,7 +703,7 @@ pub fn create_gfx2d_peripheral_runtime() -> Result<VerilatorRuntime, Box<dyn std
         "primitives/bus_cdc_bridge.sv",
         "memory/sync_dpram.sv",
         "primitives/video_sync.sv",
-        "primitives/bitmap_text_renderer.sv",
+        "primitives/tile_lookup_pipe.sv",
         "peripherals/gfx2d_peripheral.sv",
         "wrappers/gfx2d_peripheral_test_wrapper.sv",
     ])
@@ -819,13 +831,10 @@ pub fn create_video_sync_runtime() -> Result<VerilatorRuntime, Box<dyn std::erro
     ])
 }
 
-pub fn create_bitmap_text_renderer_runtime() -> Result<VerilatorRuntime, Box<dyn std::error::Error>>
-{
+pub fn create_tile_lookup_pipe_runtime() -> Result<VerilatorRuntime, Box<dyn std::error::Error>> {
     create_runtime(&[
-        "memory/sync_sprom.sv",
-        "primitives/video_sync.sv",
-        "primitives/bitmap_text_renderer.sv",
-        "wrappers/bitmap_text_renderer_test_wrapper.sv",
+        "primitives/tile_lookup_pipe.sv",
+        "wrappers/tile_lookup_pipe_test_wrapper.sv",
     ])
 }
 

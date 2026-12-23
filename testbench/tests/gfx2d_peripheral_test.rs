@@ -449,7 +449,13 @@ fn test_gfx2d_bus_writes_change_rendered_scroll_output() {
         }
     }
 
-    for (scroll_x, scroll_y) in [(1u8, 0u8), (15u8, 0u8), (0u8, 1u8), (9u8, 10u8)] {
+    for (scroll_x, scroll_y) in [
+        (1u8, 0u8),
+        (15u8, 0u8),
+        (0u8, 1u8),
+        (0u8, 15u8),
+        (9u8, 10u8),
+    ] {
         write_access(&mut dut, GFX2D_SCROLL_X_ADDR, u32::from(scroll_x));
         write_access(&mut dut, GFX2D_SCROLL_Y_ADDR, u32::from(scroll_y));
         assert_eq!(
@@ -493,6 +499,84 @@ fn test_gfx2d_bus_writes_change_rendered_scroll_output() {
         assert!(saw_hsync_pulse, "expected horizontal sync pulse");
         assert!(saw_vsync_pulse, "expected vertical sync pulse");
         assert_eq!(dut.video_skip, 0, "video_skip should stay low");
+    }
+}
+
+#[test]
+fn test_gfx2d_first_rendered_frame_matches_legacy_aligned_pixel_expectations() {
+    let runtime = create_gfx2d_peripheral_runtime().expect("Failed to create gfx2d runtime");
+    let mut dut = runtime
+        .create_model_simple::<Gfx2dPeripheralTestWrapper>()
+        .expect("Failed to create gfx2d model");
+
+    reset(&mut dut);
+    load_test_pattern(&mut dut);
+    set_video_enable(&mut dut, true);
+
+    let pixels = capture_active_frame_pixels(&mut dut, 2);
+
+    // Legacy standalone bitmap_text_renderer expectations, now verified through
+    // the integrated gfx2d peripheral path.
+    let aligned_expected_pixels = [
+        (0u8, 0u8, 0xFF_FF_FFu32),
+        (1u8, 0u8, 0x00_00_00u32),
+        (7u8, 0u8, 0xFF_FF_FFu32),
+        (8u8, 0u8, 0xFF_FF_FFu32),
+        (8u8, 1u8, 0x00_00_00u32),
+        (0u8, 8u8, 0xFF_FF_FFu32),
+        (3u8, 8u8, 0xFF_FF_FFu32),
+        (4u8, 8u8, 0x00_00_00u32),
+        (8u8, 8u8, 0x00_00_00u32),
+        (12u8, 8u8, 0xFF_FF_FFu32),
+    ];
+    for (x, y, pixel_rgb) in aligned_expected_pixels {
+        assert_eq!(
+            active_frame_pixel(&pixels, x, y),
+            pixel_rgb,
+            "unexpected aligned pixel value at raster coordinate ({x}, {y})"
+        );
+    }
+
+    let tile_zero_expected_pixels = [
+        (1u8, 0u8, 0x00_00_00u32),
+        (4u8, 0u8, 0x00_00_00u32),
+        (6u8, 0u8, 0x00_00_00u32),
+        (7u8, 0u8, 0xFF_FF_FFu32),
+    ];
+    for (x, y, pixel_rgb) in tile_zero_expected_pixels {
+        assert_eq!(
+            active_frame_pixel(&pixels, x, y),
+            pixel_rgb,
+            "unexpected first-rendered-frame pixel value at ({x}, {y})"
+        );
+    }
+}
+
+#[test]
+fn test_gfx2d_first_enabled_frame_primes_tile_zero_after_reset() {
+    let runtime = create_gfx2d_peripheral_runtime().expect("Failed to create gfx2d runtime");
+    let mut dut = runtime
+        .create_model_simple::<Gfx2dPeripheralTestWrapper>()
+        .expect("Failed to create gfx2d model");
+
+    reset(&mut dut);
+    load_test_pattern(&mut dut);
+
+    // Start enabling video at the beginning of an active frame so the enable
+    // latches at the following vblank and the next active frame is the first
+    // rendered frame after reset.
+    wait_for_active_frame_start(&mut dut, 1);
+    set_video_enable(&mut dut, true);
+    let pixels = capture_active_frame_pixels(&mut dut, 1);
+
+    for y in 0..GFX2D_ACTIVE_HEIGHT {
+        for x in 0..GFX2D_ACTIVE_WIDTH {
+            assert_eq!(
+                active_frame_pixel(&pixels, x, y),
+                expected_pixel(x, y),
+                "unexpected first enabled frame pixel at ({x}, {y})"
+            );
+        }
     }
 }
 
