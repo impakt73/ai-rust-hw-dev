@@ -99,9 +99,13 @@ module tile_lookup_pipe #(
     logic [FONT_GLYPH_OFFSET_WIDTH-1:0] s1_glyph_offset_next;
     logic [CHARMAP_ADDR_WIDTH-1:0] s1_char_addr_next;
 
+    localparam int unsigned CHAR_GLYPH_DELAY_WIDTH =
+        MEM_READ_LATENCY * FONT_GLYPH_OFFSET_WIDTH;
+
     // Fixed-latency valid and sideband delay lines matching the backing RAMs.
     logic [MEM_READ_LATENCY-1:0] char_valid_delay;
-    logic [MEM_READ_LATENCY-1:0][FONT_GLYPH_OFFSET_WIDTH-1:0] char_glyph_delay;
+    logic [CHAR_GLYPH_DELAY_WIDTH-1:0] char_glyph_delay;
+    logic [CHAR_GLYPH_DELAY_WIDTH-1:0] char_glyph_delay_next;
     logic [MEM_READ_LATENCY-1:0] font_valid_delay;
     logic [MEM_READ_LATENCY-1:0] palette_valid_delay;
     logic char_rvalid;
@@ -155,6 +159,17 @@ module tile_lookup_pipe #(
         s1_char_addr_next = s1_tile_row_base_addr + CHARMAP_ADDR_WIDTH'(s1_tile_column);
     end
 
+    generate
+        if (MEM_READ_LATENCY == 1) begin : gen_glyph_delay_single
+            assign char_glyph_delay_next = s1_glyph_offset;
+        end else begin : gen_glyph_delay_shift
+            assign char_glyph_delay_next = {
+                char_glyph_delay[CHAR_GLYPH_DELAY_WIDTH-FONT_GLYPH_OFFSET_WIDTH-1:0],
+                s1_glyph_offset
+            };
+        end
+    endgenerate
+
     always_ff @(posedge clk) begin
         if (rst) begin
             s0_valid <= 1'b0;
@@ -175,10 +190,9 @@ module tile_lookup_pipe #(
             s1_glyph_offset <= s1_glyph_offset_next;
 
             char_valid_delay[0] <= s1_valid;
-            char_glyph_delay[0] <= s1_glyph_offset;
+            char_glyph_delay <= char_glyph_delay_next;
             for (int i = 1; i < MEM_READ_LATENCY; i++) begin
                 char_valid_delay[i] <= char_valid_delay[i-1];
-                char_glyph_delay[i] <= char_glyph_delay[i-1];
             end
 
             font_valid_delay[0] <= char_rvalid;
@@ -201,7 +215,8 @@ module tile_lookup_pipe #(
     // Backing memory ports and fixed-latency lookup chaining.
     assign char_mem_addr = s1_char_addr;
     assign char_rvalid = char_valid_delay[MEM_READ_LATENCY-1];
-    assign char_glyph_aligned = char_glyph_delay[MEM_READ_LATENCY-1];
+    assign char_glyph_aligned =
+        char_glyph_delay[CHAR_GLYPH_DELAY_WIDTH-1:CHAR_GLYPH_DELAY_WIDTH-FONT_GLYPH_OFFSET_WIDTH];
 
     assign font_mem_addr = {char_mem_rdata, char_glyph_aligned};
     assign font_rvalid = font_valid_delay[MEM_READ_LATENCY-1];
