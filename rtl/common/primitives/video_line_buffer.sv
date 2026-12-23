@@ -26,11 +26,13 @@
 //     reset (walking the valid/ownership flags is sufficient to qualify data).
 //
 // Request handshake:
-//   - The scanout domain may request a specific slot to be prepared next via
-//     the rd_req_valid/rd_req_ready/rd_req_slot source interface. The request
-//     is transferred to the write domain through cdc_handshake (WIDTH=1) and
-//     appears as wr_req_valid/wr_req_ready/wr_req_slot. wr_req_slot is held
-//     stable while wr_req_valid is asserted until the renderer accepts it.
+//   - The scanout domain may request a specific slot and source line_y to be
+//     prepared next via the rd_req_valid/rd_req_ready/rd_req_slot/
+//     rd_req_line_y source interface. The request is transferred to the write
+//     domain through cdc_handshake (WIDTH=1+LINE_Y_WIDTH) and appears as
+//     wr_req_valid/wr_req_ready/wr_req_slot/wr_req_line_y. The request payload
+//     is held stable while wr_req_valid is asserted until the renderer
+//     accepts it.
 //
 // Read pipeline:
 //   - sync_dpram has a fixed two-rclk read latency. rd_pixel_valid and
@@ -63,6 +65,7 @@
 
 module video_line_buffer #(
     parameter int unsigned LINE_WIDTH = 256,
+    parameter int unsigned LINE_Y_WIDTH = 8,
     parameter int unsigned SYNC_STAGES = 2
 ) (
     input wire logic wclk,
@@ -82,6 +85,7 @@ module video_line_buffer #(
     output logic wr_req_valid,
     input wire logic wr_req_ready,
     output logic wr_req_slot,
+    output logic [LINE_Y_WIDTH-1:0] wr_req_line_y,
 
     // Scanout (read) domain
     input wire logic rd_en,
@@ -96,7 +100,8 @@ module video_line_buffer #(
     // Read-domain request interface (to renderer domain)
     input wire logic rd_req_valid,
     output logic rd_req_ready,
-    input wire logic rd_req_slot
+    input wire logic rd_req_slot,
+    input wire logic [LINE_Y_WIDTH-1:0] rd_req_line_y
 );
 
     localparam int unsigned X_WIDTH = (LINE_WIDTH <= 1) ? 1 : $clog2(LINE_WIDTH);
@@ -110,6 +115,9 @@ module video_line_buffer #(
     initial begin
         if (LINE_WIDTH < 1) begin
             $fatal(1, "video_line_buffer: LINE_WIDTH must be >= 1, got %0d", LINE_WIDTH);
+        end
+        if (LINE_Y_WIDTH < 1) begin
+            $fatal(1, "video_line_buffer: LINE_Y_WIDTH must be >= 1, got %0d", LINE_Y_WIDTH);
         end
         if (SYNC_STAGES < 2) begin
             $fatal(1, "video_line_buffer: SYNC_STAGES must be >= 2, got %0d", SYNC_STAGES);
@@ -148,6 +156,9 @@ module video_line_buffer #(
 
     logic [ADDR_WIDTH-1:0] wr_addr;
     logic [ADDR_WIDTH-1:0] rd_addr;
+
+    logic [LINE_Y_WIDTH:0] req_data_src;
+    logic [LINE_Y_WIDTH:0] req_data_dst;
 
     assign wr_slot_writable[0] = (commit_toggle[0] == release_toggle_sync_wr[0]);
     assign wr_slot_writable[1] = (commit_toggle[1] == release_toggle_sync_wr[1]);
@@ -192,9 +203,12 @@ module video_line_buffer #(
         .dout(release_toggle_sync_wr)
     );
 
-    // Scanout-to-renderer slot request transfer.
+    // Scanout-to-renderer line request transfer {line_y, slot}.
+    assign req_data_src = {rd_req_line_y, rd_req_slot};
+    assign {wr_req_line_y, wr_req_slot} = req_data_dst;
+
     cdc_handshake #(
-        .WIDTH(1),
+        .WIDTH(LINE_Y_WIDTH + 1),
         .SYNC_STAGES(SYNC_STAGES)
     ) u_req_handshake (
         .src_clk(rclk),
@@ -203,10 +217,10 @@ module video_line_buffer #(
         .dst_rst(rst),
         .src_valid(rd_req_valid),
         .src_ready(rd_req_ready),
-        .src_data(rd_req_slot),
+        .src_data(req_data_src),
         .dst_valid(wr_req_valid),
         .dst_ready(wr_req_ready),
-        .dst_data(wr_req_slot)
+        .dst_data(req_data_dst)
     );
 
     // Two line-buffer slots, each a 24-bit x LINE_WIDTH dual-clock RAM.

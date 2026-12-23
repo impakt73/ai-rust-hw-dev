@@ -448,6 +448,7 @@ pub fn create_cpu_runtime() -> Result<VerilatorRuntime, Box<dyn std::error::Erro
         "primitives/bus_cdc_bridge.sv",
         "primitives/video_sync.sv",
         "primitives/tile_lookup_pipe.sv",
+        "primitives/gfx2d_line_renderer.sv",
         "primitives/video_line_buffer.sv",
         "primitives/sine_table.sv",
         "primitives/tone_generator.sv",
@@ -711,6 +712,8 @@ pub fn create_gfx2d_peripheral_runtime() -> Result<VerilatorRuntime, Box<dyn std
         "memory/sync_dpram.sv",
         "primitives/video_sync.sv",
         "primitives/tile_lookup_pipe.sv",
+        "primitives/gfx2d_line_renderer.sv",
+        "primitives/video_line_buffer.sv",
         "peripherals/gfx2d_peripheral.sv",
         "wrappers/gfx2d_peripheral_test_wrapper.sv",
     ])

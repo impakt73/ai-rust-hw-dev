@@ -15,6 +15,7 @@ module video_line_buffer_test_wrapper (
     output logic            wr_req_valid,
     input wire logic        wr_req_ready,
     output logic            wr_req_slot,
+    output logic [3:0]      wr_req_line_y,
 
     input wire logic        rd_en,
     input wire logic        rd_slot,
@@ -27,13 +28,15 @@ module video_line_buffer_test_wrapper (
 
     input wire logic        rd_req_valid,
     output logic            rd_req_ready,
-    input wire logic        rd_req_slot
+    input wire logic        rd_req_slot,
+    input wire logic [3:0]  rd_req_line_y
 );
 
     // 12-pixel width (4-bit address space) also exercises out-of-range
     // address guarding for addresses 12..15.
     video_line_buffer #(
         .LINE_WIDTH(12),
+        .LINE_Y_WIDTH(4),
         .SYNC_STAGES(2)
     ) u_video_line_buffer (
         .wclk(wclk),
@@ -49,6 +52,7 @@ module video_line_buffer_test_wrapper (
         .wr_req_valid(wr_req_valid),
         .wr_req_ready(wr_req_ready),
         .wr_req_slot(wr_req_slot),
+        .wr_req_line_y(wr_req_line_y),
         .rd_en(rd_en),
         .rd_slot(rd_slot),
         .rd_x(rd_x),
@@ -59,7 +63,8 @@ module video_line_buffer_test_wrapper (
         .rd_underrun(rd_underrun),
         .rd_req_valid(rd_req_valid),
         .rd_req_ready(rd_req_ready),
-        .rd_req_slot(rd_req_slot)
+        .rd_req_slot(rd_req_slot),
+        .rd_req_line_y(rd_req_line_y)
     );
 
 endmodule

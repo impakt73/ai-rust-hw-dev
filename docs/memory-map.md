@@ -139,11 +139,22 @@ the renderer.
   windows are write-only and reads return zero.
 - **Palette write format:** writes ignore `wdata[31:24]`.
 - **Clocking:** CPU accesses cross into the video clock domain through `bus_cdc_bridge`; the
-  backing RAMs use `video_clk` on both ports.
+  backing RAMs use `video_clk` on both ports. In this revision both ports of the dual-clock
+  `video_line_buffer` primitive and the render-side line generator also run on `video_clk`.
+- **Line-buffered scanout:** Scanout owns frame boundaries and line scheduling. It requests
+  per-line `(slot, line_y)` work in order at line boundaries, starting with line 0 at
+  `vblank_start`; a render-side line generator drives `tile_lookup_pipe` for each line and
+  writes the resulting 24-bit RGB pixels into the requested slot of a two-line ping-pong
+  `video_line_buffer`. Scanout swaps to the completed front buffer and releases the consumed
+  slot at line boundaries while prefetching line-buffer reads during horizontal back porch so
+  pixels align with the existing `video_de`/`video_hs`/`video_vs` timing. `SCROLL_X`/`SCROLL_Y`
+  and `CONTROL[0]` are latched for the frame at the start of vertical blanking/line 0 request,
+  so mid-frame register writes take effect on the next frame.
 - **Video outputs:** `video_rgb`, `video_de`, `video_hs`, and `video_vs` are emitted from a
-  common registered output stage after the renderer/memory pipeline is aligned. `CONTROL[0]`
-  gates `video_rgb` against the delayed active-video (`video_de`) stage, forcing black output
-  while leaving sync/de timing unchanged when cleared.
+  common registered output stage. `CONTROL[0]` gates `video_rgb` black at the scanout output
+  stage while the renderer/line buffer keeps running and sync/de timing stays unchanged. If a
+  requested scan line is not ready when scanout needs it, that line is output black (underrun)
+  without changing DE/HS/VS timing. `video_skip` is tied low.
 - **Constants:** `GFX2D_BASE`, `GFX2D_SIZE`, `GFX2D_SCROLL_X_OFFSET`, `GFX2D_SCROLL_Y_OFFSET`,
   `GFX2D_CONTROL_OFFSET`, `GFX2D_CONTROL_ENABLE`, `gfx2d_control_addr()`,
   `GFX2D_FRAME_INDEX_OFFSET`, `GFX2D_CHAR_MAP_OFFSET`, `GFX2D_CHAR_MAP_SIZE`,
