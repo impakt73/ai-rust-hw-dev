@@ -1,5 +1,23 @@
 `default_nettype none
 
+// GFX2D Peripheral
+//
+// Provides the CPU MMIO-accessible character map, font, and palette memories,
+// plus a line-buffer-backed video scanout path. The render-side line generator
+// is inlined below: it accepts scanout line requests (slot, line_y), renders
+// one complete active scan line via tile_lookup_pipe into the requested
+// video_line_buffer slot, and commits the line on the final pixel write.
+//
+// Frame-latched scroll: SCROLL_X/SCROLL_Y are snapshotted when the line_y == 0
+// request is accepted (scanout issues line 0 at vblank_start). Subsequent lines
+// in the frame use the latched values, so mid-frame scroll writes take effect
+// on the next frame.
+//
+// A request is accepted even if its target slot is still owned by the scanout
+// domain; the renderer then waits for wr_slot_writable[slot] before issuing
+// lookup requests or pixel writes. This avoids spurious line-buffer overflow
+// while the slot release toggle synchronizes.
+
 module gfx2d_peripheral #(
     parameter int unsigned VIDEO_ACTIVE_WIDTH = 256,
     parameter int unsigned VIDEO_ACTIVE_HEIGHT = 224,
@@ -36,6 +54,9 @@ module gfx2d_peripheral #(
     output logic             video_skip
 );
 
+    // -------------------------------------------------------------------------
+    // Parameters / constants / localparams
+    // -------------------------------------------------------------------------
     localparam logic [15:0] REG_SCROLL_X = 16'h0000;
     localparam logic [15:0] REG_SCROLL_Y = 16'h0004;
     localparam logic [15:0] REG_CONTROL = 16'h0008;
@@ -85,6 +106,9 @@ module gfx2d_peripheral #(
     localparam int unsigned SCROLL_Y_WIDTH =
         ((TILE_HEIGHT * TILE_ROWS) <= 1) ? 1 : $clog2(TILE_HEIGHT * TILE_ROWS);
 
+    // -------------------------------------------------------------------------
+    // Interface / signal declarations
+    // -------------------------------------------------------------------------
     logic reset_n_video_sync;
     logic video_rst;
 
@@ -165,6 +189,30 @@ module gfx2d_peripheral #(
     logic        lb_rd_req_slot;
     logic [ACTIVE_Y_WIDTH-1:0] lb_rd_req_line_y;
 
+    // Renderer / line generation state.
+    typedef enum logic [1:0] {
+        ST_IDLE = 2'd0,
+        ST_WAIT_SLOT = 2'd1,
+        ST_RUN = 2'd2
+    } renderer_state_t;
+
+    renderer_state_t renderer_state;
+    logic cur_slot;
+    logic [ACTIVE_Y_WIDTH-1:0] cur_line_y;
+    logic [SCROLL_X_WIDTH-1:0] frame_scroll_x;
+    logic [SCROLL_Y_WIDTH-1:0] frame_scroll_y;
+    logic send_active;
+    logic [ACTIVE_X_WIDTH-1:0] req_x_counter;
+    logic [ACTIVE_X_WIDTH-1:0] resp_x_counter;
+
+    logic req_fire;
+    logic lookup_req_valid;
+    logic lookup_resp_valid;
+    logic [23:0] lookup_resp_rgb;
+    logic lookup_resp_sideband_unused;
+    logic resp_write;
+
+    // Scanout scheduling / swap / prefetch state.
     logic [LINE_COUNT_WIDTH-1:0] plan_remaining;
     logic [ACTIVE_Y_WIDTH-1:0] next_req_line_y;
     logic [1:0] lines_in_use;
@@ -189,6 +237,9 @@ module gfx2d_peripheral #(
     logic       prefetch_window;
     logic [ACTIVE_X_WIDTH-1:0] prefetch_x;
 
+    // -------------------------------------------------------------------------
+    // Parameter validation
+    // -------------------------------------------------------------------------
 `ifndef SYNTHESIS
     initial begin
         if (!(CHAR_MAP_BASE_OFFSET < FONT_BASE_OFFSET)) begin
@@ -212,44 +263,9 @@ module gfx2d_peripheral #(
     end
 `endif
 
-    assign periph_mem_a_handshake = periph_mem_a_valid && periph_mem_a_ready;
-    assign periph_mem_d_handshake = periph_mem_d_valid && periph_mem_d_ready;
-    assign periph_addr_offset = periph_mem_a_addr[15:0];
-    // Keep the MMIO path single-issue so the zero/non-zero response payload
-    // stays paired with exactly one accepted request.
-    assign periph_mem_a_ready = !video_rst && !response_pending;
-    assign periph_mem_d_rdata = response_data;
-    assign periph_mem_d_valid = response_pending;
-    assign periph_byte_access = (periph_mem_a_size == 2'b00);
-    assign periph_word_access = (periph_mem_a_size == 2'b10) && (periph_mem_a_addr[1:0] == 2'b00);
-    assign periph_reg_access = periph_word_access && (periph_addr_offset < CHAR_MAP_BASE_OFFSET);
-    assign periph_char_map_access =
-        periph_byte_access &&
-        (periph_addr_offset >= CHAR_MAP_BASE_OFFSET) &&
-        (periph_addr_offset < CHAR_MAP_END_OFFSET);
-    assign periph_font_access =
-        periph_byte_access &&
-        (periph_addr_offset >= FONT_BASE_OFFSET) &&
-        (periph_addr_offset < FONT_END_OFFSET);
-    assign periph_palette_access =
-        periph_word_access &&
-        (periph_addr_offset >= PALETTE_BASE_OFFSET) &&
-        (periph_addr_offset < PALETTE_END_OFFSET);
-
-    assign char_ram_we = periph_mem_a_handshake && periph_mem_a_we && periph_char_map_access;
-    assign char_ram_waddr = CHARMAP_ADDR_WIDTH'(periph_addr_offset - CHAR_MAP_BASE_OFFSET);
-    assign char_ram_wdata = periph_mem_a_wdata[7:0];
-
-    assign font_ram_we = periph_mem_a_handshake && periph_mem_a_we && periph_font_access;
-    assign font_ram_waddr = FONT_ADDR_WIDTH'(periph_addr_offset - FONT_BASE_OFFSET);
-    assign font_ram_wdata = periph_mem_a_wdata[7:0];
-
-    assign palette_ram_we = periph_mem_a_handshake && periph_mem_a_we && periph_palette_access;
-    assign palette_ram_waddr = PALETTE_ADDR_WIDTH'((periph_addr_offset - PALETTE_BASE_OFFSET) >> 2);
-    assign palette_ram_wdata = periph_mem_a_wdata[23:0];
-
-    assign video_skip = 1'b0;
-
+    // -------------------------------------------------------------------------
+    // Reset / CDC
+    // -------------------------------------------------------------------------
     ff_sync #(
         .STAGES(BUS_CDC_SYNC_STAGES),
         .WIDTH(1),
@@ -293,32 +309,243 @@ module gfx2d_peripheral #(
         .periph_mem_d_ready(periph_mem_d_ready)
     );
 
-    video_sync #(
-        .H_ACTIVE(VIDEO_ACTIVE_WIDTH),
-        .H_FRONT_PORCH(VIDEO_H_FRONT_PORCH),
-        .H_SYNC_WIDTH(VIDEO_H_SYNC_WIDTH),
-        .H_BACK_PORCH(VIDEO_H_BACK_PORCH),
-        .V_ACTIVE(VIDEO_ACTIVE_HEIGHT),
-        .V_FRONT_PORCH(VIDEO_V_FRONT_PORCH),
-        .V_SYNC_WIDTH(VIDEO_V_SYNC_WIDTH),
-        .V_BACK_PORCH(VIDEO_V_BACK_PORCH),
-        .HSYNC_ACTIVE_HIGH(VIDEO_HSYNC_ACTIVE_HIGH),
-        .VSYNC_ACTIVE_HIGH(VIDEO_VSYNC_ACTIVE_HIGH)
-    ) u_video_sync (
+    // -------------------------------------------------------------------------
+    // MMIO register / response logic
+    // -------------------------------------------------------------------------
+    assign periph_mem_a_handshake = periph_mem_a_valid && periph_mem_a_ready;
+    assign periph_mem_d_handshake = periph_mem_d_valid && periph_mem_d_ready;
+    assign periph_addr_offset = periph_mem_a_addr[15:0];
+    // Keep the MMIO path single-issue so the zero/non-zero response payload
+    // stays paired with exactly one accepted request.
+    assign periph_mem_a_ready = !video_rst && !response_pending;
+    assign periph_mem_d_rdata = response_data;
+    assign periph_mem_d_valid = response_pending;
+    assign periph_byte_access = (periph_mem_a_size == 2'b00);
+    assign periph_word_access = (periph_mem_a_size == 2'b10) && (periph_mem_a_addr[1:0] == 2'b00);
+    assign periph_reg_access = periph_word_access && (periph_addr_offset < CHAR_MAP_BASE_OFFSET);
+    assign periph_char_map_access =
+        periph_byte_access &&
+        (periph_addr_offset >= CHAR_MAP_BASE_OFFSET) &&
+        (periph_addr_offset < CHAR_MAP_END_OFFSET);
+    assign periph_font_access =
+        periph_byte_access &&
+        (periph_addr_offset >= FONT_BASE_OFFSET) &&
+        (periph_addr_offset < FONT_END_OFFSET);
+    assign periph_palette_access =
+        periph_word_access &&
+        (periph_addr_offset >= PALETTE_BASE_OFFSET) &&
+        (periph_addr_offset < PALETTE_END_OFFSET);
+
+    assign char_ram_we = periph_mem_a_handshake && periph_mem_a_we && periph_char_map_access;
+    assign char_ram_waddr = CHARMAP_ADDR_WIDTH'(periph_addr_offset - CHAR_MAP_BASE_OFFSET);
+    assign char_ram_wdata = periph_mem_a_wdata[7:0];
+
+    assign font_ram_we = periph_mem_a_handshake && periph_mem_a_we && periph_font_access;
+    assign font_ram_waddr = FONT_ADDR_WIDTH'(periph_addr_offset - FONT_BASE_OFFSET);
+    assign font_ram_wdata = periph_mem_a_wdata[7:0];
+
+    assign palette_ram_we = periph_mem_a_handshake && periph_mem_a_we && periph_palette_access;
+    assign palette_ram_waddr = PALETTE_ADDR_WIDTH'((periph_addr_offset - PALETTE_BASE_OFFSET) >> 2);
+    assign palette_ram_wdata = periph_mem_a_wdata[23:0];
+
+    assign video_skip = 1'b0;
+
+    always_ff @(posedge video_clk) begin
+        if (video_rst) begin
+            scroll_x_reg <= 32'h0000_0000;
+            scroll_y_reg <= 32'h0000_0000;
+            video_enable_reg <= 1'b0;
+            frame_index_reg <= 32'h0000_0000;
+            response_pending <= 1'b0;
+        end else begin
+            if (sync_frame_start) begin
+                frame_index_reg <= frame_index_reg + 1'b1;
+            end
+
+            if (periph_mem_d_handshake) begin
+                response_pending <= 1'b0;
+            end
+
+            if (periph_mem_a_handshake) begin
+                // response_data intentionally is not reset because response_pending
+                // marks when the payload is meaningful.
+                response_data <= 32'h0000_0000;
+                response_pending <= 1'b1;
+
+                if (periph_reg_access) begin
+                    if (periph_mem_a_we) begin
+                        case (periph_addr_offset)
+                            REG_SCROLL_X: scroll_x_reg <= periph_mem_a_wdata;
+                            REG_SCROLL_Y: scroll_y_reg <= periph_mem_a_wdata;
+                            REG_CONTROL: video_enable_reg <= periph_mem_a_wdata[0];
+                            default: begin
+                            end
+                        endcase
+                    end else begin
+                        case (periph_addr_offset)
+                            REG_SCROLL_X: response_data <= scroll_x_reg;
+                            REG_SCROLL_Y: response_data <= scroll_y_reg;
+                            REG_CONTROL: response_data <= {31'h0000_0000, video_enable_reg};
+                            REG_FRAME_INDEX: response_data <= frame_index_reg;
+                            default: response_data <= 32'h0000_0000;
+                        endcase
+                    end
+                end
+            end
+        end
+    end
+
+    // -------------------------------------------------------------------------
+    // Line buffer
+    // -------------------------------------------------------------------------
+    video_line_buffer #(
+        .LINE_WIDTH(VIDEO_ACTIVE_WIDTH),
+        .LINE_Y_WIDTH(ACTIVE_Y_WIDTH),
+        .SYNC_STAGES(2)
+    ) u_video_line_buffer (
+        .wclk(video_clk),
+        .rclk(video_clk),
+        .rst(video_rst),
+        .wr_valid(lb_wr_valid),
+        .wr_slot(lb_wr_slot),
+        .wr_x(lb_wr_x),
+        .wr_rgb(lb_wr_rgb),
+        .wr_line_commit(lb_wr_line_commit),
+        .wr_slot_writable(lb_wr_slot_writable),
+        .wr_overflow(lb_wr_overflow_unused),
+        .wr_req_valid(lb_wr_req_valid),
+        .wr_req_ready(lb_wr_req_ready),
+        .wr_req_slot(lb_wr_req_slot),
+        .wr_req_line_y(lb_wr_req_line_y),
+        .rd_en(lb_rd_en),
+        .rd_slot(lb_rd_slot),
+        .rd_x(lb_rd_x),
+        .rd_pixel_valid(lb_rd_pixel_valid),
+        .rd_pixel_rgb(lb_rd_pixel_rgb),
+        .rd_line_release(lb_rd_line_release),
+        .rd_slot_ready(lb_rd_slot_ready),
+        .rd_underrun(lb_rd_underrun_unused),
+        .rd_req_valid(lb_rd_req_valid),
+        .rd_req_ready(lb_rd_req_ready),
+        .rd_req_slot(lb_rd_req_slot),
+        .rd_req_line_y(lb_rd_req_line_y)
+    );
+
+    // -------------------------------------------------------------------------
+    // Renderer / line generation + tile_lookup_pipe
+    // -------------------------------------------------------------------------
+    // Lines are generated sequentially: x runs from 0 through
+    // VIDEO_ACTIVE_WIDTH-1 and each tile_lookup_pipe response is written into
+    // the requested line-buffer slot. The line is committed on the same cycle
+    // as the final pixel write.
+    //
+    // The line buffer request handshake is ready/valid. lb_wr_req_ready is
+    // combinational from the renderer state (asserted only while idle) because
+    // the line buffer's cdc_handshake destination interface requires a
+    // same-cycle ready response.
+    assign lb_wr_req_ready = (renderer_state == ST_IDLE);
+    assign req_fire = lb_wr_req_valid && lb_wr_req_ready;
+
+    assign lookup_req_valid = (renderer_state == ST_RUN) && send_active;
+
+    tile_lookup_pipe #(
+        .ACTIVE_WIDTH(VIDEO_ACTIVE_WIDTH),
+        .ACTIVE_HEIGHT(VIDEO_ACTIVE_HEIGHT),
+        .TILE_WIDTH(TILE_WIDTH),
+        .TILE_HEIGHT(TILE_HEIGHT),
+        .TILE_COLUMNS(TILE_COLUMNS),
+        .TILE_ROWS(TILE_ROWS),
+        .MEM_READ_LATENCY(2),
+        .SIDEBAND_WIDTH(1)
+    ) u_tile_lookup_pipe (
         .clk(video_clk),
         .rst(video_rst),
-        .hsync(sync_video_hs),
-        .vsync(sync_video_vs),
-        .active_video(sync_video_de),
-        .line_start(sync_line_start),
-        .frame_start(sync_frame_start),
-        .hblank_start(sync_hblank_start),
-        .vblank_start(sync_vblank_start),
-        .active_x(sync_active_x),
-        .active_y(sync_active_y),
-        .scan_x(sync_scan_x),
-        .scan_y(sync_scan_y)
+        .req_valid(lookup_req_valid),
+        .req_x(req_x_counter),
+        .req_y(cur_line_y),
+        .req_scroll_x(frame_scroll_x),
+        .req_scroll_y(frame_scroll_y),
+        .req_sideband(1'b0),
+        .char_mem_addr(char_mem_addr),
+        .char_mem_rdata(char_mem_rdata),
+        .font_mem_addr(font_mem_addr),
+        .font_mem_rdata(font_mem_rdata),
+        .palette_mem_addr(palette_mem_addr),
+        .palette_mem_rdata(palette_mem_rdata),
+        .resp_valid(lookup_resp_valid),
+        .resp_rgb(lookup_resp_rgb),
+        .resp_sideband(lookup_resp_sideband_unused)
     );
+
+    assign resp_write = (renderer_state == ST_RUN) && lookup_resp_valid;
+    assign lb_wr_valid = resp_write;
+    assign lb_wr_slot = cur_slot;
+    assign lb_wr_x = resp_x_counter;
+    assign lb_wr_rgb = lookup_resp_rgb;
+    assign lb_wr_line_commit =
+        resp_write && (resp_x_counter == ACTIVE_X_WIDTH'(VIDEO_ACTIVE_WIDTH - 1));
+
+    always_ff @(posedge video_clk) begin
+        if (video_rst) begin
+            renderer_state <= ST_IDLE;
+            send_active <= 1'b0;
+            // Datapath payload registers (cur_slot, cur_line_y, scroll latches,
+            // and counters) are qualified by renderer_state/send_active and are
+            // written before use, so they intentionally are not reset.
+        end else begin
+            case (renderer_state)
+                ST_IDLE: begin
+                    if (req_fire) begin
+                        cur_slot <= lb_wr_req_slot;
+                        cur_line_y <= lb_wr_req_line_y;
+                        if (lb_wr_req_line_y == '0) begin
+                            frame_scroll_x <= scroll_x_reg[SCROLL_X_WIDTH-1:0];
+                            frame_scroll_y <= scroll_y_reg[SCROLL_Y_WIDTH-1:0];
+                        end
+                        if (lb_wr_slot_writable[lb_wr_req_slot]) begin
+                            renderer_state <= ST_RUN;
+                            send_active <= 1'b1;
+                            req_x_counter <= '0;
+                            resp_x_counter <= '0;
+                        end else begin
+                            renderer_state <= ST_WAIT_SLOT;
+                        end
+                    end
+                end
+
+                ST_WAIT_SLOT: begin
+                    if (lb_wr_slot_writable[cur_slot]) begin
+                        renderer_state <= ST_RUN;
+                        send_active <= 1'b1;
+                        req_x_counter <= '0;
+                        resp_x_counter <= '0;
+                    end
+                end
+
+                ST_RUN: begin
+                    if (send_active) begin
+                        if (req_x_counter == ACTIVE_X_WIDTH'(VIDEO_ACTIVE_WIDTH - 1)) begin
+                            send_active <= 1'b0;
+                        end else begin
+                            req_x_counter <= req_x_counter + 1'b1;
+                        end
+                    end
+                    if (resp_write) begin
+                        if (resp_x_counter == ACTIVE_X_WIDTH'(VIDEO_ACTIVE_WIDTH - 1)) begin
+                            renderer_state <= ST_IDLE;
+                        end else begin
+                            resp_x_counter <= resp_x_counter + 1'b1;
+                        end
+                    end
+                end
+
+                default: begin
+                    renderer_state <= ST_IDLE;
+                    send_active <= 1'b0;
+                end
+            endcase
+        end
+    end
 
     sync_dpram #(
         .DATA_WIDTH(8),
@@ -359,73 +586,13 @@ module gfx2d_peripheral #(
         .rdata(palette_mem_rdata)
     );
 
-    video_line_buffer #(
-        .LINE_WIDTH(VIDEO_ACTIVE_WIDTH),
-        .LINE_Y_WIDTH(ACTIVE_Y_WIDTH),
-        .SYNC_STAGES(2)
-    ) u_video_line_buffer (
-        .wclk(video_clk),
-        .rclk(video_clk),
-        .rst(video_rst),
-        .wr_valid(lb_wr_valid),
-        .wr_slot(lb_wr_slot),
-        .wr_x(lb_wr_x),
-        .wr_rgb(lb_wr_rgb),
-        .wr_line_commit(lb_wr_line_commit),
-        .wr_slot_writable(lb_wr_slot_writable),
-        .wr_overflow(lb_wr_overflow_unused),
-        .wr_req_valid(lb_wr_req_valid),
-        .wr_req_ready(lb_wr_req_ready),
-        .wr_req_slot(lb_wr_req_slot),
-        .wr_req_line_y(lb_wr_req_line_y),
-        .rd_en(lb_rd_en),
-        .rd_slot(lb_rd_slot),
-        .rd_x(lb_rd_x),
-        .rd_pixel_valid(lb_rd_pixel_valid),
-        .rd_pixel_rgb(lb_rd_pixel_rgb),
-        .rd_line_release(lb_rd_line_release),
-        .rd_slot_ready(lb_rd_slot_ready),
-        .rd_underrun(lb_rd_underrun_unused),
-        .rd_req_valid(lb_rd_req_valid),
-        .rd_req_ready(lb_rd_req_ready),
-        .rd_req_slot(lb_rd_req_slot),
-        .rd_req_line_y(lb_rd_req_line_y)
-    );
-
-    gfx2d_line_renderer #(
-        .ACTIVE_WIDTH(VIDEO_ACTIVE_WIDTH),
-        .ACTIVE_HEIGHT(VIDEO_ACTIVE_HEIGHT),
-        .TILE_WIDTH(TILE_WIDTH),
-        .TILE_HEIGHT(TILE_HEIGHT),
-        .TILE_COLUMNS(TILE_COLUMNS),
-        .TILE_ROWS(TILE_ROWS)
-    ) u_gfx2d_line_renderer (
-        .clk(video_clk),
-        .rst(video_rst),
-        .scroll_x(scroll_x_reg[SCROLL_X_WIDTH-1:0]),
-        .scroll_y(scroll_y_reg[SCROLL_Y_WIDTH-1:0]),
-        .req_valid(lb_wr_req_valid),
-        .req_ready(lb_wr_req_ready),
-        .req_slot(lb_wr_req_slot),
-        .req_line_y(lb_wr_req_line_y),
-        .wr_slot_writable(lb_wr_slot_writable),
-        .wr_valid(lb_wr_valid),
-        .wr_slot(lb_wr_slot),
-        .wr_x(lb_wr_x),
-        .wr_rgb(lb_wr_rgb),
-        .wr_line_commit(lb_wr_line_commit),
-        .char_mem_addr(char_mem_addr),
-        .char_mem_rdata(char_mem_rdata),
-        .font_mem_addr(font_mem_addr),
-        .font_mem_rdata(font_mem_rdata),
-        .palette_mem_addr(palette_mem_addr),
-        .palette_mem_rdata(palette_mem_rdata)
-    );
-
-    // Scanout line schedule, buffer swap/release, and prefetch. Scanout issues
-    // line requests in order with slot alternation starting at line 0 slot 0.
-    // All combinational handshake outputs (rd_req_*, line-buffer request) are
-    // driven from local registered state and feed ready/valid interfaces.
+    // -------------------------------------------------------------------------
+    // Scanout scheduling / swap / prefetch
+    // -------------------------------------------------------------------------
+    // Scanout issues line requests in order with slot alternation starting at
+    // line 0 slot 0. All combinational handshake outputs (rd_req_*, line-buffer
+    // request) are driven from local registered state and feed ready/valid
+    // interfaces.
     assign active_scan_line =
         (sync_scan_y >= V_COUNTER_WIDTH'(V_ACTIVE_START)) &&
         (sync_scan_y < V_COUNTER_WIDTH'(V_ACTIVE_END));
@@ -531,14 +698,39 @@ module gfx2d_peripheral #(
         end
     end
 
+    // -------------------------------------------------------------------------
+    // video_sync + output registers
+    // -------------------------------------------------------------------------
+    video_sync #(
+        .H_ACTIVE(VIDEO_ACTIVE_WIDTH),
+        .H_FRONT_PORCH(VIDEO_H_FRONT_PORCH),
+        .H_SYNC_WIDTH(VIDEO_H_SYNC_WIDTH),
+        .H_BACK_PORCH(VIDEO_H_BACK_PORCH),
+        .V_ACTIVE(VIDEO_ACTIVE_HEIGHT),
+        .V_FRONT_PORCH(VIDEO_V_FRONT_PORCH),
+        .V_SYNC_WIDTH(VIDEO_V_SYNC_WIDTH),
+        .V_BACK_PORCH(VIDEO_V_BACK_PORCH),
+        .HSYNC_ACTIVE_HIGH(VIDEO_HSYNC_ACTIVE_HIGH),
+        .VSYNC_ACTIVE_HIGH(VIDEO_VSYNC_ACTIVE_HIGH)
+    ) u_video_sync (
+        .clk(video_clk),
+        .rst(video_rst),
+        .hsync(sync_video_hs),
+        .vsync(sync_video_vs),
+        .active_video(sync_video_de),
+        .line_start(sync_line_start),
+        .frame_start(sync_frame_start),
+        .hblank_start(sync_hblank_start),
+        .vblank_start(sync_vblank_start),
+        .active_x(sync_active_x),
+        .active_y(sync_active_y),
+        .scan_x(sync_scan_x),
+        .scan_y(sync_scan_y)
+    );
+
     always_ff @(posedge video_clk) begin
         if (video_rst) begin
-            scroll_x_reg <= 32'h0000_0000;
-            scroll_y_reg <= 32'h0000_0000;
-            video_enable_reg <= 1'b0;
             renderer_video_enable <= 1'b0;
-            frame_index_reg <= 32'h0000_0000;
-            response_pending <= 1'b0;
             video_de <= 1'b0;
             video_hs <= ~VIDEO_HSYNC_ACTIVE_HIGH;
             video_vs <= ~VIDEO_VSYNC_ACTIVE_HIGH;
@@ -552,43 +744,8 @@ module gfx2d_peripheral #(
                 lb_rd_pixel_rgb :
                 24'h00_00_00;
 
-            if (sync_frame_start) begin
-                frame_index_reg <= frame_index_reg + 1'b1;
-            end
-
-            if (periph_mem_d_handshake) begin
-                response_pending <= 1'b0;
-            end
-
             if (sync_vblank_start) begin
                 renderer_video_enable <= video_enable_reg;
-            end
-
-            if (periph_mem_a_handshake) begin
-                // response_data intentionally is not reset because response_pending
-                // marks when the payload is meaningful.
-                response_data <= 32'h0000_0000;
-                response_pending <= 1'b1;
-
-                if (periph_reg_access) begin
-                    if (periph_mem_a_we) begin
-                        case (periph_addr_offset)
-                            REG_SCROLL_X: scroll_x_reg <= periph_mem_a_wdata;
-                            REG_SCROLL_Y: scroll_y_reg <= periph_mem_a_wdata;
-                            REG_CONTROL: video_enable_reg <= periph_mem_a_wdata[0];
-                            default: begin
-                            end
-                        endcase
-                    end else begin
-                        case (periph_addr_offset)
-                            REG_SCROLL_X: response_data <= scroll_x_reg;
-                            REG_SCROLL_Y: response_data <= scroll_y_reg;
-                            REG_CONTROL: response_data <= {31'h0000_0000, video_enable_reg};
-                            REG_FRAME_INDEX: response_data <= frame_index_reg;
-                            default: response_data <= 32'h0000_0000;
-                        endcase
-                    end
-                end
             end
         end
     end
