@@ -15,6 +15,13 @@ const MEM_SIZE_HALFWORD: u8 = 1;
 const MEM_SIZE_WORD: u8 = 2;
 const GFX2D_ACCESS_TIMEOUT_CYCLES: usize = 64;
 
+// Must match gfx2d_peripheral_test_wrapper's video timing parameters.
+const GFX2D_H_FRONT_PORCH: usize = 1;
+const GFX2D_H_SYNC_WIDTH: usize = 1;
+const GFX2D_H_BACK_PORCH: usize = 8;
+const GFX2D_V_FRONT_PORCH: usize = 1;
+const GFX2D_V_SYNC_WIDTH: usize = 1;
+const GFX2D_V_BACK_PORCH: usize = 1;
 const GFX2D_H_TOTAL: usize = 26;
 const GFX2D_V_TOTAL: usize = 19;
 const GFX2D_FRAME_CYCLES: usize = GFX2D_H_TOTAL * GFX2D_V_TOTAL;
@@ -279,6 +286,72 @@ fn capture_frame_de_mask(dut: &mut Gfx2dPeripheralTestWrapper, occurrence: usize
     de_mask
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct VideoTimingSample {
+    de: u8,
+    hs: u8,
+    vs: u8,
+}
+
+fn expected_video_timing(cycle_in_frame: usize) -> VideoTimingSample {
+    // Samples are anchored at the first active output pixel (h=back porch,
+    // v=back porch) of a frame.
+    let anchor_cycle = (GFX2D_V_BACK_PORCH * GFX2D_H_TOTAL) + GFX2D_H_BACK_PORCH;
+    let raster_cycle = (anchor_cycle + cycle_in_frame) % GFX2D_FRAME_CYCLES;
+    let h = raster_cycle % GFX2D_H_TOTAL;
+    let v = raster_cycle / GFX2D_H_TOTAL;
+    let h_active =
+        h >= GFX2D_H_BACK_PORCH && h < GFX2D_H_BACK_PORCH + usize::from(GFX2D_ACTIVE_WIDTH);
+    let v_active =
+        v >= GFX2D_V_BACK_PORCH && v < GFX2D_V_BACK_PORCH + usize::from(GFX2D_ACTIVE_HEIGHT);
+    let h_sync_start = GFX2D_H_BACK_PORCH + usize::from(GFX2D_ACTIVE_WIDTH) + GFX2D_H_FRONT_PORCH;
+    let v_sync_start = GFX2D_V_BACK_PORCH + usize::from(GFX2D_ACTIVE_HEIGHT) + GFX2D_V_FRONT_PORCH;
+    let h_sync = h >= h_sync_start && h < h_sync_start + GFX2D_H_SYNC_WIDTH;
+    let v_sync = v >= v_sync_start && v < v_sync_start + GFX2D_V_SYNC_WIDTH;
+
+    VideoTimingSample {
+        de: u8::from(h_active && v_active),
+        // The test wrapper configures active-low sync pulses.
+        hs: if h_sync { 0 } else { 1 },
+        vs: if v_sync { 0 } else { 1 },
+    }
+}
+
+fn capture_video_timing_from_current_active_cycle(
+    dut: &mut Gfx2dPeripheralTestWrapper,
+) -> Vec<VideoTimingSample> {
+    let mut samples = Vec::with_capacity(GFX2D_FRAME_CYCLES);
+
+    for cycle_in_frame in 0..GFX2D_FRAME_CYCLES {
+        assert_eq!(
+            dut.video_skip, 0,
+            "video_skip must stay low at frame cycle {cycle_in_frame}"
+        );
+        if dut.video_de == 0 {
+            assert_eq!(
+                dut.video_rgb, 0,
+                "video_rgb must stay low during blanking at frame cycle {cycle_in_frame}"
+            );
+        }
+        samples.push(VideoTimingSample {
+            de: dut.video_de,
+            hs: dut.video_hs,
+            vs: dut.video_vs,
+        });
+        clock_cycle!(dut);
+    }
+
+    samples
+}
+
+fn capture_video_frame_timing(
+    dut: &mut Gfx2dPeripheralTestWrapper,
+    occurrence: usize,
+) -> Vec<VideoTimingSample> {
+    wait_for_active_frame_start(dut, occurrence);
+    capture_video_timing_from_current_active_cycle(dut)
+}
+
 fn active_frame_pixel(pixels: &[u32], x: u8, y: u8) -> u32 {
     pixels[(usize::from(y) * usize::from(GFX2D_ACTIVE_WIDTH)) + usize::from(x)]
 }
@@ -406,6 +479,98 @@ fn test_gfx2d_control_register_reset_low_and_read_back() {
 
     set_video_enable(&mut dut, false);
     assert_eq!(read_access(&mut dut, GFX2D_CONTROL_ADDR), 0);
+}
+
+#[test]
+fn test_gfx2d_video_timing_matches_wrapper_geometry_from_reset() {
+    let runtime = create_gfx2d_peripheral_runtime().expect("Failed to create gfx2d runtime");
+    let mut dut = runtime
+        .create_model_simple::<Gfx2dPeripheralTestWrapper>()
+        .expect("Failed to create gfx2d model");
+
+    reset(&mut dut);
+
+    assert_eq!(dut.video_de, 0, "video_de must be low after reset");
+    assert_eq!(
+        dut.video_hs, 1,
+        "active-low video_hs must be idle high after reset"
+    );
+    assert_eq!(
+        dut.video_vs, 1,
+        "active-low video_vs must be idle high after reset"
+    );
+    assert_eq!(dut.video_rgb, 0, "video_rgb must be black after reset");
+    assert_eq!(dut.video_skip, 0, "video_skip must be low after reset");
+
+    let mut cycles_until_first_active = 0usize;
+    while dut.video_de == 0 {
+        assert_eq!(dut.video_skip, 0, "video_skip must stay low after reset");
+        assert_eq!(
+            dut.video_rgb, 0,
+            "video_rgb must stay black before the first active frame"
+        );
+        clock_cycle!(&mut dut);
+        cycles_until_first_active += 1;
+        assert!(
+            cycles_until_first_active < GFX2D_FRAME_CYCLES,
+            "timed out waiting for the first active video after reset"
+        );
+    }
+
+    let frame = capture_video_timing_from_current_active_cycle(&mut dut);
+    for (cycle_in_frame, sample) in frame.iter().enumerate() {
+        assert_eq!(
+            *sample,
+            expected_video_timing(cycle_in_frame),
+            "unexpected video timing at frame cycle {cycle_in_frame}"
+        );
+    }
+
+    let active_cycles = frame.iter().filter(|sample| sample.de == 1).count();
+    assert_eq!(
+        active_cycles,
+        usize::from(GFX2D_ACTIVE_WIDTH) * usize::from(GFX2D_ACTIVE_HEIGHT),
+        "DE must be high for exactly one configured active window per frame"
+    );
+    let hsync_pulses = frame.iter().filter(|sample| sample.hs == 0).count();
+    assert_eq!(
+        hsync_pulses,
+        GFX2D_V_TOTAL * GFX2D_H_SYNC_WIDTH,
+        "HS must pulse once per scan line for the configured sync width"
+    );
+    let vsync_pulses = frame.iter().filter(|sample| sample.vs == 0).count();
+    assert_eq!(
+        vsync_pulses,
+        GFX2D_V_SYNC_WIDTH * GFX2D_H_TOTAL,
+        "VS must pulse once per frame for the configured sync width"
+    );
+}
+
+#[test]
+fn test_gfx2d_control_enable_does_not_change_video_timing() {
+    let runtime = create_gfx2d_peripheral_runtime().expect("Failed to create gfx2d runtime");
+    let mut dut = runtime
+        .create_model_simple::<Gfx2dPeripheralTestWrapper>()
+        .expect("Failed to create gfx2d model");
+
+    reset(&mut dut);
+    load_test_pattern(&mut dut);
+
+    let disabled_timing = capture_video_frame_timing(&mut dut, 1);
+
+    set_video_enable(&mut dut, true);
+    let enabled_timing = capture_video_frame_timing(&mut dut, 1);
+    assert_eq!(
+        enabled_timing, disabled_timing,
+        "CONTROL[0] must not change DE/HS/VS timing"
+    );
+
+    set_video_enable(&mut dut, false);
+    let disabled_again_timing = capture_video_frame_timing(&mut dut, 1);
+    assert_eq!(
+        disabled_again_timing, disabled_timing,
+        "clearing CONTROL[0] must not change DE/HS/VS timing"
+    );
 }
 
 #[test]
