@@ -92,6 +92,7 @@ where
     fn drive_clocks(&mut self, level: u8) {
         self.cpu.clk = level;
         self.cpu.video_clk = level;
+        self.cpu.render_clk = level;
         self.cpu.audio_clk = level;
         self.cpu.sdram_clk = level;
     }

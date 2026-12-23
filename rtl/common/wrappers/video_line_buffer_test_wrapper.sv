@@ -41,7 +41,8 @@ module video_line_buffer_test_wrapper (
     ) u_video_line_buffer (
         .wclk(wclk),
         .rclk(rclk),
-        .rst(rst),
+        .wr_rst(rst),
+        .rd_rst(rst),
         .wr_valid(wr_valid),
         .wr_slot(wr_slot),
         .wr_x(wr_x),

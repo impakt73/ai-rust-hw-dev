@@ -54,6 +54,7 @@ module top #(
 ) (
     input wire logic        clk,
     input wire logic        video_clk,
+    input wire logic        render_clk,
     input wire logic        audio_clk,
     input wire logic        sdram_clk,
     input wire logic        rst,
@@ -888,6 +889,7 @@ module top #(
             ) gfx2d_periph (
                 .sys_clk(clk),
                 .video_clk(video_clk),
+                .render_clk(render_clk),
                 .rst(rst_internal),
                 .mem_a_addr(gfx2d_mem_a_addr),
                 .mem_a_wdata(gfx2d_mem_a_wdata),

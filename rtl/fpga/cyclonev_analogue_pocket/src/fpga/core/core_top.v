@@ -465,6 +465,7 @@ cyclonev_analogue_pocket_top repo_top_inst (
     .clk        ( clk_74a ),
     .clk_sdram  ( clk_core_133_sys ),
     .clk_video  ( clk_core_12288 ),
+    .clk_render ( clk_core_133_sys ),
     .audio_mclk ( clk_core_12288 ),
     .audio_sclk ( clk_core_3072_180deg ),
     .cont1_key  ( cont1_key ),
