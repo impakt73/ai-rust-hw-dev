@@ -18,6 +18,7 @@ module top #(
     parameter bit ENABLE_F_EXT = 1'b1,  // RV32F extension: Floating-Point (default: enabled)
     parameter bit ENABLE_SDRAM = 1'b0,
     parameter bit ENABLE_GFX2D = 1'b0,
+    parameter bit GFX2D_FRAMEBUFFER_VARIANT = 1'b0,
     parameter bit ENABLE_AUDIOSYS = 1'b0,
     parameter bit ENABLE_APF_BUS_BRIDGE = 1'b0,
     parameter int unsigned INTERRUPT_CTRL_BASE_ADDR = 32'h4000_0000,
@@ -937,50 +938,88 @@ module top #(
 
     generate
         if (ENABLE_GFX2D) begin : gen_gfx2d_peripheral
-            gfx2d_peripheral #(
-                .VIDEO_ACTIVE_WIDTH(GFX2D_VIDEO_ACTIVE_WIDTH),
-                .VIDEO_ACTIVE_HEIGHT(GFX2D_VIDEO_ACTIVE_HEIGHT),
-                .VIDEO_H_FRONT_PORCH(GFX2D_VIDEO_H_FRONT_PORCH),
-                .VIDEO_H_SYNC_WIDTH(GFX2D_VIDEO_H_SYNC_WIDTH),
-                .VIDEO_H_BACK_PORCH(GFX2D_VIDEO_H_BACK_PORCH),
-                .VIDEO_V_FRONT_PORCH(GFX2D_VIDEO_V_FRONT_PORCH),
-                .VIDEO_V_SYNC_WIDTH(GFX2D_VIDEO_V_SYNC_WIDTH),
-                .VIDEO_V_BACK_PORCH(GFX2D_VIDEO_V_BACK_PORCH),
-                .VIDEO_HSYNC_ACTIVE_HIGH(GFX2D_VIDEO_HSYNC_ACTIVE_HIGH),
-                .VIDEO_VSYNC_ACTIVE_HIGH(GFX2D_VIDEO_VSYNC_ACTIVE_HIGH),
-                .TILE_WIDTH(GFX2D_TILE_WIDTH),
-                .TILE_HEIGHT(GFX2D_TILE_HEIGHT),
-                .TILE_COLUMNS(GFX2D_TILE_COLUMNS),
-                .TILE_ROWS(GFX2D_TILE_ROWS)
-            ) gfx2d_periph (
-                .sys_clk(clk),
-                .video_clk(video_clk),
-                .render_clk(render_clk),
-                .rst(rst_internal),
-                .mem_a_addr(gfx2d_mem_a_addr),
-                .mem_a_wdata(gfx2d_mem_a_wdata),
-                .mem_a_we(gfx2d_mem_a_we),
-                .mem_a_size(gfx2d_mem_a_size),
-                .mem_a_valid(gfx2d_mem_a_valid),
-                .mem_a_ready(gfx2d_mem_a_ready),
-                .mem_d_rdata(gfx2d_mem_d_rdata),
-                .mem_d_valid(gfx2d_mem_d_valid),
-                .mem_d_ready(gfx2d_mem_d_ready),
-                .master_mem_a_addr(gfx2d_master_mem_a_addr),
-                .master_mem_a_wdata(gfx2d_master_mem_a_wdata),
-                .master_mem_a_we(gfx2d_master_mem_a_we),
-                .master_mem_a_size(gfx2d_master_mem_a_size),
-                .master_mem_a_valid(gfx2d_master_mem_a_valid),
-                .master_mem_a_ready(gfx2d_master_mem_a_ready),
-                .master_mem_d_rdata(gfx2d_master_mem_d_rdata),
-                .master_mem_d_valid(gfx2d_master_mem_d_valid),
-                .master_mem_d_ready(gfx2d_master_mem_d_ready),
-                .video_rgb(video_rgb),
-                .video_de(video_de),
-                .video_skip(video_skip),
-                .video_vs(video_vs),
-                .video_hs(video_hs)
-            );
+            if (GFX2D_FRAMEBUFFER_VARIANT) begin : gen_gfx2d_framebuffer
+                gfx2d_framebuffer_peripheral #(
+                    .ACTIVE_WIDTH(GFX2D_VIDEO_ACTIVE_WIDTH),
+                    .ACTIVE_HEIGHT(GFX2D_VIDEO_ACTIVE_HEIGHT),
+                    .TILE_WIDTH(GFX2D_TILE_WIDTH),
+                    .TILE_HEIGHT(GFX2D_TILE_HEIGHT),
+                    .TILE_COLUMNS(GFX2D_TILE_COLUMNS),
+                    .TILE_ROWS(GFX2D_TILE_ROWS)
+                ) gfx2d_periph (
+                    .sys_clk(clk),
+                    .render_clk(render_clk),
+                    .rst(rst_internal),
+                    .mem_a_addr(gfx2d_mem_a_addr),
+                    .mem_a_wdata(gfx2d_mem_a_wdata),
+                    .mem_a_we(gfx2d_mem_a_we),
+                    .mem_a_size(gfx2d_mem_a_size),
+                    .mem_a_valid(gfx2d_mem_a_valid),
+                    .mem_a_ready(gfx2d_mem_a_ready),
+                    .mem_d_rdata(gfx2d_mem_d_rdata),
+                    .mem_d_valid(gfx2d_mem_d_valid),
+                    .mem_d_ready(gfx2d_mem_d_ready),
+                    .master_mem_a_addr(gfx2d_master_mem_a_addr),
+                    .master_mem_a_wdata(gfx2d_master_mem_a_wdata),
+                    .master_mem_a_we(gfx2d_master_mem_a_we),
+                    .master_mem_a_size(gfx2d_master_mem_a_size),
+                    .master_mem_a_valid(gfx2d_master_mem_a_valid),
+                    .master_mem_a_ready(gfx2d_master_mem_a_ready),
+                    .master_mem_d_rdata(gfx2d_master_mem_d_rdata),
+                    .master_mem_d_valid(gfx2d_master_mem_d_valid),
+                    .master_mem_d_ready(gfx2d_master_mem_d_ready)
+                );
+                assign video_rgb = 24'h00_00_00;
+                assign video_de = 1'b0;
+                assign video_skip = 1'b0;
+                assign video_vs = 1'b0;
+                assign video_hs = 1'b0;
+            end else begin : gen_gfx2d_display
+                gfx2d_peripheral #(
+                    .VIDEO_ACTIVE_WIDTH(GFX2D_VIDEO_ACTIVE_WIDTH),
+                    .VIDEO_ACTIVE_HEIGHT(GFX2D_VIDEO_ACTIVE_HEIGHT),
+                    .VIDEO_H_FRONT_PORCH(GFX2D_VIDEO_H_FRONT_PORCH),
+                    .VIDEO_H_SYNC_WIDTH(GFX2D_VIDEO_H_SYNC_WIDTH),
+                    .VIDEO_H_BACK_PORCH(GFX2D_VIDEO_H_BACK_PORCH),
+                    .VIDEO_V_FRONT_PORCH(GFX2D_VIDEO_V_FRONT_PORCH),
+                    .VIDEO_V_SYNC_WIDTH(GFX2D_VIDEO_V_SYNC_WIDTH),
+                    .VIDEO_V_BACK_PORCH(GFX2D_VIDEO_V_BACK_PORCH),
+                    .VIDEO_HSYNC_ACTIVE_HIGH(GFX2D_VIDEO_HSYNC_ACTIVE_HIGH),
+                    .VIDEO_VSYNC_ACTIVE_HIGH(GFX2D_VIDEO_VSYNC_ACTIVE_HIGH),
+                    .TILE_WIDTH(GFX2D_TILE_WIDTH),
+                    .TILE_HEIGHT(GFX2D_TILE_HEIGHT),
+                    .TILE_COLUMNS(GFX2D_TILE_COLUMNS),
+                    .TILE_ROWS(GFX2D_TILE_ROWS)
+                ) gfx2d_periph (
+                    .sys_clk(clk),
+                    .video_clk(video_clk),
+                    .render_clk(render_clk),
+                    .rst(rst_internal),
+                    .mem_a_addr(gfx2d_mem_a_addr),
+                    .mem_a_wdata(gfx2d_mem_a_wdata),
+                    .mem_a_we(gfx2d_mem_a_we),
+                    .mem_a_size(gfx2d_mem_a_size),
+                    .mem_a_valid(gfx2d_mem_a_valid),
+                    .mem_a_ready(gfx2d_mem_a_ready),
+                    .mem_d_rdata(gfx2d_mem_d_rdata),
+                    .mem_d_valid(gfx2d_mem_d_valid),
+                    .mem_d_ready(gfx2d_mem_d_ready),
+                    .master_mem_a_addr(gfx2d_master_mem_a_addr),
+                    .master_mem_a_wdata(gfx2d_master_mem_a_wdata),
+                    .master_mem_a_we(gfx2d_master_mem_a_we),
+                    .master_mem_a_size(gfx2d_master_mem_a_size),
+                    .master_mem_a_valid(gfx2d_master_mem_a_valid),
+                    .master_mem_a_ready(gfx2d_master_mem_a_ready),
+                    .master_mem_d_rdata(gfx2d_master_mem_d_rdata),
+                    .master_mem_d_valid(gfx2d_master_mem_d_valid),
+                    .master_mem_d_ready(gfx2d_master_mem_d_ready),
+                    .video_rgb(video_rgb),
+                    .video_de(video_de),
+                    .video_skip(video_skip),
+                    .video_vs(video_vs),
+                    .video_hs(video_hs)
+                );
+            end
         end else begin : gen_no_gfx2d_peripheral
             assign gfx2d_mem_a_ready = 1'b1;
             assign gfx2d_mem_d_rdata = 32'h0000_0000;

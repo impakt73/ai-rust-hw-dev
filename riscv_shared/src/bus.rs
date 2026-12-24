@@ -77,6 +77,46 @@ pub const fn gfx2d_bus_master_addr() -> u32 {
     GFX2D_BASE + GFX2D_BUS_MASTER_ADDR_OFFSET
 }
 
+/// Returns the memory-mapped address of the GFX2D FRAME_INDEX register.
+pub const fn gfx2d_frame_index_addr() -> u32 {
+    GFX2D_BASE + GFX2D_FRAME_INDEX_OFFSET
+}
+
+/// GFX2D framebuffer-variant register offsets (same MMIO aperture as the
+/// display peripheral, with a framebuffer-specific register layout).
+pub const GFX2D_FRAMEBUFFER_START_OFFSET: u32 = 0x0008;
+pub const GFX2D_FRAMEBUFFER_BASE_OFFSET: u32 = 0x0010;
+pub const GFX2D_FRAMEBUFFER_STRIDE_OFFSET: u32 = 0x0014;
+pub const GFX2D_FRAMEBUFFER_STATUS_OFFSET: u32 = 0x0018;
+
+/// GFX2D framebuffer FRAME_START trigger bit mask.
+pub const GFX2D_FRAMEBUFFER_START_TRIGGER: u32 = 1 << 0;
+
+/// GFX2D framebuffer STATUS register bit masks.
+pub const GFX2D_FRAMEBUFFER_STATUS_BUSY: u32 = 1 << 0;
+pub const GFX2D_FRAMEBUFFER_STATUS_DONE: u32 = 1 << 1;
+pub const GFX2D_FRAMEBUFFER_STATUS_ERROR: u32 = 1 << 2;
+
+/// Returns the memory-mapped address of the GFX2D framebuffer FRAME_START register.
+pub const fn gfx2d_framebuffer_start_addr() -> u32 {
+    GFX2D_BASE + GFX2D_FRAMEBUFFER_START_OFFSET
+}
+
+/// Returns the memory-mapped address of the GFX2D framebuffer FRAMEBUFFER_BASE register.
+pub const fn gfx2d_framebuffer_base_addr() -> u32 {
+    GFX2D_BASE + GFX2D_FRAMEBUFFER_BASE_OFFSET
+}
+
+/// Returns the memory-mapped address of the GFX2D framebuffer FRAMEBUFFER_STRIDE register.
+pub const fn gfx2d_framebuffer_stride_addr() -> u32 {
+    GFX2D_BASE + GFX2D_FRAMEBUFFER_STRIDE_OFFSET
+}
+
+/// Returns the memory-mapped address of the GFX2D framebuffer STATUS register.
+pub const fn gfx2d_framebuffer_status_addr() -> u32 {
+    GFX2D_BASE + GFX2D_FRAMEBUFFER_STATUS_OFFSET
+}
+
 /// System Controller Peripheral (RTL)
 pub const SYSCTRL_BASE: u32 = 0x2000_0000;
 pub const SYSCTRL_SIZE: u32 = 0x0000_0028; // 40 bytes
@@ -388,9 +428,14 @@ pub fn is_valid_icepi_zero_sdram_range(addr: u32, size: u32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        is_rtl_peripheral_addr, is_valid_dram_range, is_valid_icepi_zero_sdram_range,
-        is_valid_sdram_range, DRAM_BASE, DRAM_END, ICEPI_ZERO_SDRAM_BASE, ICEPI_ZERO_SDRAM_END,
-        SDRAM_BASE, SDRAM_END,
+        gfx2d_frame_index_addr, gfx2d_framebuffer_base_addr, gfx2d_framebuffer_start_addr,
+        gfx2d_framebuffer_status_addr, gfx2d_framebuffer_stride_addr, is_rtl_peripheral_addr,
+        is_valid_dram_range, is_valid_icepi_zero_sdram_range, is_valid_sdram_range, DRAM_BASE,
+        DRAM_END, GFX2D_BASE, GFX2D_FRAMEBUFFER_BASE_OFFSET, GFX2D_FRAMEBUFFER_START_OFFSET,
+        GFX2D_FRAMEBUFFER_START_TRIGGER, GFX2D_FRAMEBUFFER_STATUS_BUSY,
+        GFX2D_FRAMEBUFFER_STATUS_DONE, GFX2D_FRAMEBUFFER_STATUS_ERROR,
+        GFX2D_FRAMEBUFFER_STATUS_OFFSET, GFX2D_FRAMEBUFFER_STRIDE_OFFSET, GFX2D_FRAME_INDEX_OFFSET,
+        ICEPI_ZERO_SDRAM_BASE, ICEPI_ZERO_SDRAM_END, SDRAM_BASE, SDRAM_END,
     };
 
     #[test]
@@ -431,5 +476,23 @@ mod tests {
     fn sdram_addresses_are_in_rtl_space() {
         assert!(is_rtl_peripheral_addr(SDRAM_BASE));
         assert!(!is_rtl_peripheral_addr(DRAM_BASE));
+    }
+
+    #[test]
+    fn gfx2d_framebuffer_constants_match_register_map() {
+        assert_eq!(GFX2D_FRAMEBUFFER_START_OFFSET, 0x0008);
+        assert_eq!(GFX2D_FRAME_INDEX_OFFSET, 0x000C);
+        assert_eq!(GFX2D_FRAMEBUFFER_BASE_OFFSET, 0x0010);
+        assert_eq!(GFX2D_FRAMEBUFFER_STRIDE_OFFSET, 0x0014);
+        assert_eq!(GFX2D_FRAMEBUFFER_STATUS_OFFSET, 0x0018);
+        assert_eq!(GFX2D_FRAMEBUFFER_START_TRIGGER, 0x0001);
+        assert_eq!(GFX2D_FRAMEBUFFER_STATUS_BUSY, 0x0001);
+        assert_eq!(GFX2D_FRAMEBUFFER_STATUS_DONE, 0x0002);
+        assert_eq!(GFX2D_FRAMEBUFFER_STATUS_ERROR, 0x0004);
+        assert_eq!(gfx2d_framebuffer_start_addr(), GFX2D_BASE + 0x0008);
+        assert_eq!(gfx2d_framebuffer_base_addr(), GFX2D_BASE + 0x0010);
+        assert_eq!(gfx2d_framebuffer_stride_addr(), GFX2D_BASE + 0x0014);
+        assert_eq!(gfx2d_framebuffer_status_addr(), GFX2D_BASE + 0x0018);
+        assert_eq!(gfx2d_frame_index_addr(), GFX2D_BASE + 0x000C);
     }
 }

@@ -91,6 +91,7 @@ module ecp5_icepi_zero_top #(
         .ENABLE_F_EXT(ENABLE_F_EXT),
         .ENABLE_SDRAM(1'b1),
         .ENABLE_GFX2D(1'b1),
+        .GFX2D_FRAMEBUFFER_VARIANT(1'b1),
         .CLK_FREQ_HZ(50_000_000),
         .RESET_CYCLES(50_000_000),
         .BAUD_RATE(BAUD_RATE),
@@ -98,8 +99,9 @@ module ecp5_icepi_zero_top #(
         .SDRAM_ADDR_SIZE(SDRAM_ADDR_SIZE)
     ) fpga_common_top_inst (
         .sys_clk(sys_clk),
-        // GFX2D is enabled on this target; run its video and render domains
-        // from the board clock since the iCE Pi Zero has no display clock input.
+        // The iCE Pi Zero uses the framebuffer GFX2D variant with no video
+        // output; run its render/MMIO domain and writer/scheduler from the
+        // board clock since the board has no separate display clock input.
         .video_clk(sys_clk),
         .render_clk(sys_clk),
         .audio_clk(1'b0),
