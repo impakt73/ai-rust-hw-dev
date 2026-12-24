@@ -3,6 +3,7 @@
 module gfx2d_peripheral_test_wrapper (
     input  wire logic        sys_clk,
     input  wire logic        video_clk,
+    input  wire logic        render_clk,
     input  wire logic        rst,
     input  wire logic [31:0] mem_a_addr,
     input  wire logic [31:0] mem_a_wdata,
@@ -38,6 +39,7 @@ module gfx2d_peripheral_test_wrapper (
     ) u_gfx2d_peripheral (
         .sys_clk(sys_clk),
         .video_clk(video_clk),
+        .render_clk(render_clk),
         .rst(rst),
         .mem_a_addr(mem_a_addr),
         .mem_a_wdata(mem_a_wdata),

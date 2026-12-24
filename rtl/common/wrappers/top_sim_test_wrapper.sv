@@ -3,6 +3,7 @@
 module top_sim_test_wrapper (
     input  wire logic        clk,
     input  wire logic        video_clk,
+    input  wire logic        render_clk,
     input  wire logic        audio_clk,
     input  wire logic        sdram_clk,
     input  wire logic        rst,
@@ -76,6 +77,7 @@ module top_sim_test_wrapper (
     ) u_top (
         .clk(clk),
         .video_clk(video_clk),
+        .render_clk(render_clk),
         .audio_clk(audio_clk_slow),
         .sdram_clk(sdram_clk),
         .rst(rst),

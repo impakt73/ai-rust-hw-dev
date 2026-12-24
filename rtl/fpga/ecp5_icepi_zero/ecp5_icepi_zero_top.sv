@@ -98,6 +98,7 @@ module ecp5_icepi_zero_top #(
     ) fpga_common_top_inst (
         .sys_clk(sys_clk),
         .video_clk(1'b0),
+        .render_clk(1'b0),
         .audio_clk(1'b0),
         .sdram_clk(sdram_ctrl_clk),
         .rst(board_reset_gated),

@@ -138,23 +138,61 @@ the renderer.
 - **CPU visibility:** the renderer owns the RAM read ports exclusively; CPU accesses to the RAM
   windows are write-only and reads return zero.
 - **Palette write format:** writes ignore `wdata[31:24]`.
-- **Clocking:** CPU accesses cross into the video clock domain through `bus_cdc_bridge`; the
-  backing RAMs use `video_clk` on both ports. In this revision both ports of the dual-clock
-  `video_line_buffer` primitive and the render-side line generator also run on `video_clk`.
+- **Clock domains:** GFX2D uses three clock domains:
+  - `sys_clk`: CPU/host bus side of `bus_cdc_bridge`.
+  - `render_clk`: the `bus_cdc_bridge` peripheral target domain. The MMIO-visible register
+    storage (`SCROLL_X`, `SCROLL_Y`, `CONTROL`, and the `FRAME_INDEX` shadow), response path,
+    `CHAR_MAP`/`FONT`/`PALETTE` RAMs (both ports), render-side line generator,
+    `tile_lookup_pipe`, and the write side (`wclk`) of `video_line_buffer` all run on
+    `render_clk`. CPU register accesses and responses therefore complete locally in
+    `render_clk`.
+  - `video_clk`: scanout/pixel clock. `video_sync`, scanout line scheduling, the read side
+    (`rclk`) of `video_line_buffer`, the scanout frame counter, and the registered
+    `video_rgb`/`video_de`/`video_hs`/`video_vs` output stage run on `video_clk`.
+  On the Analogue Pocket target, `render_clk` is the PLL-generated ~133 MHz clock (faster than
+  the 12.288 MHz `video_clk`); targets without GFX2D enabled tie `render_clk` low alongside
+  `video_clk`. The dual-clock `video_line_buffer` uses `wclk=render_clk` and
+  `rclk=video_clk`, and supports tied clocks for standalone tests.
 - **Line-buffered scanout:** Scanout owns frame boundaries and line scheduling. It requests
   per-line `(slot, line_y)` work in order at line boundaries, starting with line 0 at
   `vblank_start`; a render-side line generator drives `tile_lookup_pipe` for each line and
   writes the resulting 24-bit RGB pixels into the requested slot of a two-line ping-pong
   `video_line_buffer`. Scanout swaps to the completed front buffer and releases the consumed
   slot at line boundaries while prefetching line-buffer reads during horizontal back porch so
-  pixels align with the existing `video_de`/`video_hs`/`video_vs` timing. `SCROLL_X`/`SCROLL_Y`
-  and `CONTROL[0]` are latched for the frame at the start of vertical blanking/line 0 request,
-  so mid-frame register writes take effect on the next frame.
-- **Video outputs:** `video_rgb`, `video_de`, `video_hs`, and `video_vs` are emitted from a
-  common registered output stage. `CONTROL[0]` gates `video_rgb` black at the scanout output
-  stage while the renderer/line buffer keeps running and sync/de timing stays unchanged. If a
-  requested scan line is not ready when scanout needs it, that line is output black (underrun)
+  pixels align with the existing `video_de`/`video_hs`/`video_vs` timing.
+- **Scroll snapshot:** `SCROLL_X`/`SCROLL_Y` are stored in `render_clk`. The line generator
+  snapshots them when the scanout-issued line 0 request is accepted at the `vblank_start`
+  boundary, so subsequent lines in the frame use the latched values and writes after the
+  boundary apply to the following frame. A write issued right at the boundary may land on
+  either side of the video-to-render request/CDC synchronization, so the frame immediately
+  following such a boundary write may observe the old or new scroll value; the following frame
+  observes the new value. Because RAM writes also cross into `render_clk`, their visible effect
+  can shift by up to roughly one rendered line / frame boundary relative to software write
+  completion.
+- **CONTROL enable CDC:** `CONTROL[0]` is stored in `render_clk` and synchronized into
+  `video_clk` through an `ff_sync` (`BUS_CDC_SYNC_STAGES` stages). Scanout latches the
+  synchronized enable at `vblank_start` to gate the existing RGB output stage; the
+  renderer/pipeline and line buffer keep running while disabled, and DE/HS/VS timing is
+  unchanged. As with scroll, a write close to the vblank boundary may be observed on either
+  the current or next frame depending on CDC synchronization phase.
+- **FRAME_INDEX snapshot:** The scanout-domain frame counter increments once per scanout
+  `frame_start` pulse and resets to 0. A continuous request/acknowledge `cdc_handshake`
+  snapshots the counter into a `render_clk` shadow register that services MMIO reads locally.
+  The observable `FRAME_INDEX` value can therefore lag the scanout frame boundary by a few
+  CDC/handshake cycles (an MMIO read immediately after `frame_start` may still return the
+  previous index), then converges to the latest count; the handshake never loses an update for
+  arbitrary clock ratios.
+- **Video outputs and underrun:** `video_rgb`, `video_de`, `video_hs`, and `video_vs` are
+  emitted from a common `video_clk` registered output stage. `CONTROL[0]` gates `video_rgb`
+  black at the scanout output stage while the renderer/line buffer keeps running and sync/de
+  timing stays unchanged. If a requested scan line is not ready when scanout needs it (for
+  example when `render_clk` is too slow or stopped), that line is output black (underrun)
   without changing DE/HS/VS timing. `video_skip` is tied low.
+- **Reset:** `sys_clk`, `render_clk`, and `video_clk` domains each use synchronous active-high
+  reset sampled from the common `rst` input through their own synchronizers. `video_line_buffer`
+  receives separate per-domain resets (`wr_rst` on `render_clk`, `rd_rst` on `video_clk`) so
+  slot ownership toggles clear safely in both domains; `rst` must be asserted long enough to
+  be observed by both clocks (a stopped clock domain remains in reset until its clock runs).
 - **Constants:** `GFX2D_BASE`, `GFX2D_SIZE`, `GFX2D_SCROLL_X_OFFSET`, `GFX2D_SCROLL_Y_OFFSET`,
   `GFX2D_CONTROL_OFFSET`, `GFX2D_CONTROL_ENABLE`, `gfx2d_control_addr()`,
   `GFX2D_FRAME_INDEX_OFFSET`, `GFX2D_CHAR_MAP_OFFSET`, `GFX2D_CHAR_MAP_SIZE`,

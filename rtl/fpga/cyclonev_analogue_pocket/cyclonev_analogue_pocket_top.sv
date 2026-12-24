@@ -9,6 +9,7 @@ module cyclonev_analogue_pocket_top #(
     input  wire logic       clk,
     input  wire logic       clk_sdram,
     input  wire logic       clk_video,
+    input  wire logic       clk_render,
     input  wire logic       audio_mclk,  // Reserved MCLK input for the Pocket audio interface
     input  wire logic       audio_sclk,
     input  wire logic [31:0] cont1_key,
@@ -112,6 +113,7 @@ module cyclonev_analogue_pocket_top #(
     ) repo_top_inst (
         .sys_clk(clk),
         .video_clk(clk_video),
+        .render_clk(clk_render),
         .audio_clk(audio_sclk),
         .sdram_clk(clk_sdram),
         .rst(rst),

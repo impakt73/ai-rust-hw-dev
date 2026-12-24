@@ -37,6 +37,7 @@ module gfx2d_peripheral #(
 ) (
     input  wire logic        sys_clk,
     input  wire logic        video_clk,
+    input  wire logic        render_clk,
     input  wire logic        rst,
     input  wire logic [31:0] mem_a_addr,
     input  wire logic [31:0] mem_a_wdata,
@@ -110,7 +111,9 @@ module gfx2d_peripheral #(
     // Interface / signal declarations
     // -------------------------------------------------------------------------
     logic reset_n_video_sync;
+    logic reset_n_render_sync;
     logic video_rst;
+    logic render_rst;
 
     logic [31:0] periph_mem_a_addr;
     logic [31:0] periph_mem_a_wdata;
@@ -133,11 +136,20 @@ module gfx2d_peripheral #(
     logic        periph_mem_d_handshake;
     logic [31:0] response_data;
     logic        response_pending;
+    // MMIO-visible registers and response path live in the render clock domain
+    // (the bus_cdc_bridge peripheral target domain).
     logic [31:0] scroll_x_reg;
     logic [31:0] scroll_y_reg;
     logic        video_enable_reg;
-    logic        renderer_video_enable;
     logic [31:0] frame_index_reg;
+
+    // Scanout-domain state and CDC signals.
+    logic        video_enable_sync_video;
+    logic        renderer_video_enable;
+    logic [31:0] frame_index_video;
+    logic [31:0] frame_snapshot_data;
+    logic        frame_snapshot_valid;
+    logic        frame_snapshot_src_ready_unused;
 
     logic        sync_video_de;
     logic        sync_video_hs;
@@ -277,7 +289,19 @@ module gfx2d_peripheral #(
         .dout(reset_n_video_sync)
     );
 
+    ff_sync #(
+        .STAGES(BUS_CDC_SYNC_STAGES),
+        .WIDTH(1),
+        .RESET_VALUE(1'b0)
+    ) render_reset_sync (
+        .clk(render_clk),
+        .rst(1'b0),
+        .din(!rst),
+        .dout(reset_n_render_sync)
+    );
+
     assign video_rst = !reset_n_video_sync;
+    assign render_rst = !reset_n_render_sync;
 
     bus_cdc_bridge #(
         .ADDR_WIDTH(32),
@@ -286,9 +310,9 @@ module gfx2d_peripheral #(
         .SYNC_STAGES(BUS_CDC_SYNC_STAGES)
     ) u_bus_cdc_bridge (
         .sys_clk(sys_clk),
-        .periph_clk(video_clk),
+        .periph_clk(render_clk),
         .sys_rst(rst),
-        .periph_rst(video_rst),
+        .periph_rst(render_rst),
         .sys_mem_a_addr(mem_a_addr),
         .sys_mem_a_wdata(mem_a_wdata),
         .sys_mem_a_we(mem_a_we),
@@ -317,7 +341,7 @@ module gfx2d_peripheral #(
     assign periph_addr_offset = periph_mem_a_addr[15:0];
     // Keep the MMIO path single-issue so the zero/non-zero response payload
     // stays paired with exactly one accepted request.
-    assign periph_mem_a_ready = !video_rst && !response_pending;
+    assign periph_mem_a_ready = !render_rst && !response_pending;
     assign periph_mem_d_rdata = response_data;
     assign periph_mem_d_valid = response_pending;
     assign periph_byte_access = (periph_mem_a_size == 2'b00);
@@ -350,16 +374,18 @@ module gfx2d_peripheral #(
 
     assign video_skip = 1'b0;
 
-    always_ff @(posedge video_clk) begin
-        if (video_rst) begin
+    // Render/MMIO domain: register storage, response path, and frame-index
+    // shadow. All MMIO bridge handshakes and responses are local to render_clk.
+    always_ff @(posedge render_clk) begin
+        if (render_rst) begin
             scroll_x_reg <= 32'h0000_0000;
             scroll_y_reg <= 32'h0000_0000;
             video_enable_reg <= 1'b0;
             frame_index_reg <= 32'h0000_0000;
             response_pending <= 1'b0;
         end else begin
-            if (sync_frame_start) begin
-                frame_index_reg <= frame_index_reg + 1'b1;
+            if (frame_snapshot_valid) begin
+                frame_index_reg <= frame_snapshot_data;
             end
 
             if (periph_mem_d_handshake) begin
@@ -403,9 +429,10 @@ module gfx2d_peripheral #(
         .LINE_Y_WIDTH(ACTIVE_Y_WIDTH),
         .SYNC_STAGES(2)
     ) u_video_line_buffer (
-        .wclk(video_clk),
+        .wclk(render_clk),
         .rclk(video_clk),
-        .rst(video_rst),
+        .wr_rst(render_rst),
+        .rd_rst(video_rst),
         .wr_valid(lb_wr_valid),
         .wr_slot(lb_wr_slot),
         .wr_x(lb_wr_x),
@@ -458,8 +485,8 @@ module gfx2d_peripheral #(
         .MEM_READ_LATENCY(2),
         .SIDEBAND_WIDTH(1)
     ) u_tile_lookup_pipe (
-        .clk(video_clk),
-        .rst(video_rst),
+        .clk(render_clk),
+        .rst(render_rst),
         .req_valid(lookup_req_valid),
         .req_x(req_x_counter),
         .req_y(cur_line_y),
@@ -485,8 +512,8 @@ module gfx2d_peripheral #(
     assign lb_wr_line_commit =
         resp_write && (resp_x_counter == ACTIVE_X_WIDTH'(VIDEO_ACTIVE_WIDTH - 1));
 
-    always_ff @(posedge video_clk) begin
-        if (video_rst) begin
+    always_ff @(posedge render_clk) begin
+        if (render_rst) begin
             renderer_state <= ST_IDLE;
             send_active <= 1'b0;
             // Datapath payload registers (cur_slot, cur_line_y, scroll latches,
@@ -551,8 +578,8 @@ module gfx2d_peripheral #(
         .DATA_WIDTH(8),
         .ADDR_WIDTH(CHARMAP_ADDR_WIDTH)
     ) u_char_map_ram (
-        .wclk(video_clk),
-        .rclk(video_clk),
+        .wclk(render_clk),
+        .rclk(render_clk),
         .we(char_ram_we),
         .waddr(char_ram_waddr),
         .wdata(char_ram_wdata),
@@ -564,8 +591,8 @@ module gfx2d_peripheral #(
         .DATA_WIDTH(8),
         .ADDR_WIDTH(FONT_ADDR_WIDTH)
     ) u_font_ram (
-        .wclk(video_clk),
-        .rclk(video_clk),
+        .wclk(render_clk),
+        .rclk(render_clk),
         .we(font_ram_we),
         .waddr(font_ram_waddr),
         .wdata(font_ram_wdata),
@@ -577,13 +604,50 @@ module gfx2d_peripheral #(
         .DATA_WIDTH(24),
         .ADDR_WIDTH(PALETTE_ADDR_WIDTH)
     ) u_palette_ram (
-        .wclk(video_clk),
-        .rclk(video_clk),
+        .wclk(render_clk),
+        .rclk(render_clk),
         .we(palette_ram_we),
         .waddr(palette_ram_waddr),
         .wdata(palette_ram_wdata),
         .raddr(palette_mem_addr),
         .rdata(palette_mem_rdata)
+    );
+
+    // Synchronize the CONTROL enable bit from the render/MMIO domain into the
+    // scanout domain. It is latched at vblank_start to preserve frame-level
+    // enable semantics; a write close to the boundary may be observed on either
+    // the current or next frame depending on synchronization phase.
+    ff_sync #(
+        .STAGES(BUS_CDC_SYNC_STAGES),
+        .WIDTH(1),
+        .RESET_VALUE(1'b0)
+    ) video_enable_sync_inst (
+        .clk(video_clk),
+        .rst(video_rst),
+        .din(video_enable_reg),
+        .dout(video_enable_sync_video)
+    );
+
+    // Snapshot the scanout frame counter into the render/MMIO domain through a
+    // continuous request/acknowledge handshake. The source always presents the
+    // latest counter value, so the render-domain shadow eventually matches the
+    // scanout count after a short CDC delay without losing updates even when
+    // the clock ratio varies. MMIO reads of FRAME_INDEX are served entirely in
+    // the render clock domain from this shadow register.
+    cdc_handshake #(
+        .WIDTH(32),
+        .SYNC_STAGES(BUS_CDC_SYNC_STAGES)
+    ) frame_index_snapshot_inst (
+        .src_clk(video_clk),
+        .dst_clk(render_clk),
+        .src_rst(video_rst),
+        .dst_rst(render_rst),
+        .src_valid(1'b1),
+        .src_ready(frame_snapshot_src_ready_unused),
+        .src_data(frame_index_video),
+        .dst_valid(frame_snapshot_valid),
+        .dst_ready(1'b1),
+        .dst_data(frame_snapshot_data)
     );
 
     // -------------------------------------------------------------------------
@@ -728,9 +792,12 @@ module gfx2d_peripheral #(
         .scan_y(sync_scan_y)
     );
 
+    // Scanout/video output domain: video timing, output registers, enable latch,
+    // and scanout frame counter.
     always_ff @(posedge video_clk) begin
         if (video_rst) begin
             renderer_video_enable <= 1'b0;
+            frame_index_video <= 32'h0000_0000;
             video_de <= 1'b0;
             video_hs <= ~VIDEO_HSYNC_ACTIVE_HIGH;
             video_vs <= ~VIDEO_VSYNC_ACTIVE_HIGH;
@@ -744,8 +811,12 @@ module gfx2d_peripheral #(
                 lb_rd_pixel_rgb :
                 24'h00_00_00;
 
+            if (sync_frame_start) begin
+                frame_index_video <= frame_index_video + 1'b1;
+            end
+
             if (sync_vblank_start) begin
-                renderer_video_enable <= video_enable_reg;
+                renderer_video_enable <= video_enable_sync_video;
             end
         end
     end

@@ -57,9 +57,11 @@
 //     checks between local and synchronized toggle registers, and the
 //     ready/valid handshake outputs follow the existing cdc_handshake contract
 //     (combinational within the owning domain where required by the handshake).
-//   - rst is synchronous active-high and is sampled independently on wclk and
-//     rclk; it should be asserted long enough to cover both domains. Internal
-//     submodules use active-high synchronous reset.
+//   - wr_rst and rd_rst are synchronous active-high resets for the write and
+//     read clock domains respectively. Each domain uses its own synchronized
+//     reset so reset assertion/deassertion is never asynchronous to its local
+//     clock. Both resets must be asserted together to clear slot ownership.
+//     Internal submodules use active-high synchronous reset.
 //   - Pixel data registers/pipelines are not reset; valid/ownership flags
 //     guarantee unowned or stale payloads are never consumed.
 
@@ -70,7 +72,8 @@ module video_line_buffer #(
 ) (
     input wire logic wclk,
     input wire logic rclk,
-    input wire logic rst,
+    input wire logic wr_rst,
+    input wire logic rd_rst,
 
     // Renderer (write) domain
     input wire logic wr_valid,
@@ -188,7 +191,7 @@ module video_line_buffer #(
         .WIDTH(2)
     ) u_commit_sync (
         .clk(rclk),
-        .rst(rst),
+        .rst(rd_rst),
         .din(commit_toggle),
         .dout(commit_toggle_sync_rd)
     );
@@ -198,7 +201,7 @@ module video_line_buffer #(
         .WIDTH(2)
     ) u_release_sync (
         .clk(wclk),
-        .rst(rst),
+        .rst(wr_rst),
         .din(release_toggle),
         .dout(release_toggle_sync_wr)
     );
@@ -213,8 +216,8 @@ module video_line_buffer #(
     ) u_req_handshake (
         .src_clk(rclk),
         .dst_clk(wclk),
-        .src_rst(rst),
-        .dst_rst(rst),
+        .src_rst(rd_rst),
+        .dst_rst(wr_rst),
         .src_valid(rd_req_valid),
         .src_ready(rd_req_ready),
         .src_data(req_data_src),
@@ -251,7 +254,7 @@ module video_line_buffer #(
     );
 
     always_ff @(posedge wclk) begin
-        if (rst) begin
+        if (wr_rst) begin
             commit_toggle <= 2'b00;
             wr_overflow_reg <= 1'b0;
         end else begin
@@ -271,7 +274,7 @@ module video_line_buffer #(
     end
 
     always_ff @(posedge rclk) begin
-        if (rst) begin
+        if (rd_rst) begin
             release_toggle <= 2'b00;
             rd_underrun_reg <= 1'b0;
             rd_valid_pipe <= 2'b00;

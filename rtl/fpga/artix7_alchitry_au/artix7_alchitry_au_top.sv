@@ -104,6 +104,7 @@ module artix7_alchitry_au_top #(
     ) fpga_common_top_inst (
         .sys_clk(sys_clk),
         .video_clk(1'b0),
+        .render_clk(1'b0),
         .audio_clk(1'b0),
         .sdram_clk(1'b0),
         .rst(~pll_locked_sync2),

@@ -35,6 +35,7 @@ module fpga_common_top #(
 ) (
     input wire logic       sys_clk,
     input wire logic       video_clk,
+    input wire logic       render_clk,
     input wire logic       audio_clk,
     input wire logic       sdram_clk,
     input wire logic       rst,
@@ -125,6 +126,7 @@ module fpga_common_top #(
     ) cpu_inst (
         .clk(sys_clk),
         .video_clk(video_clk),
+        .render_clk(render_clk),
         .audio_clk(audio_clk),
         .sdram_clk(sdram_clk),
         .rst(rst),
