@@ -18,11 +18,11 @@ const GFX2D_ACCESS_TIMEOUT_CYCLES: usize = 64;
 // Must match gfx2d_peripheral_test_wrapper's video timing parameters.
 const GFX2D_H_FRONT_PORCH: usize = 1;
 const GFX2D_H_SYNC_WIDTH: usize = 1;
-const GFX2D_H_BACK_PORCH: usize = 8;
+const GFX2D_H_BACK_PORCH: usize = 16;
 const GFX2D_V_FRONT_PORCH: usize = 1;
 const GFX2D_V_SYNC_WIDTH: usize = 1;
 const GFX2D_V_BACK_PORCH: usize = 1;
-const GFX2D_H_TOTAL: usize = 26;
+const GFX2D_H_TOTAL: usize = 34;
 const GFX2D_V_TOTAL: usize = 19;
 const GFX2D_FRAME_CYCLES: usize = GFX2D_H_TOTAL * GFX2D_V_TOTAL;
 const GFX2D_ACTIVE_WIDTH: u8 = 16;
@@ -544,6 +544,60 @@ fn test_gfx2d_video_timing_matches_wrapper_geometry_from_reset() {
         GFX2D_V_SYNC_WIDTH * GFX2D_H_TOTAL,
         "VS must pulse once per frame for the configured sync width"
     );
+}
+
+#[test]
+fn test_gfx2d_first_active_frame_is_underrun_black_with_unchanged_timing() {
+    // Line requests start at vblank_start (after the first active frame), so
+    // the very first active frame after reset has no committed line-buffer
+    // lines and must show black underrun output while DE/HS/VS timing stays
+    // identical to the characterized raster timing.
+    let runtime = create_gfx2d_peripheral_runtime().expect("Failed to create gfx2d runtime");
+    let mut dut = runtime
+        .create_model_simple::<Gfx2dPeripheralTestWrapper>()
+        .expect("Failed to create gfx2d model");
+
+    reset(&mut dut);
+
+    let mut cycles_until_first_active = 0usize;
+    while dut.video_de == 0 {
+        assert_eq!(
+            dut.video_rgb, 0,
+            "video_rgb must stay black before first active"
+        );
+        clock_cycle!(&mut dut);
+        cycles_until_first_active += 1;
+        assert!(
+            cycles_until_first_active < GFX2D_FRAME_CYCLES,
+            "timed out waiting for the first active video after reset"
+        );
+    }
+
+    let mut samples = Vec::with_capacity(GFX2D_FRAME_CYCLES);
+    for cycle_in_frame in 0..GFX2D_FRAME_CYCLES {
+        assert_eq!(
+            dut.video_rgb, 0,
+            "first active frame must be black underrun at frame cycle {cycle_in_frame}"
+        );
+        assert_eq!(
+            dut.video_skip, 0,
+            "video_skip must stay low at frame cycle {cycle_in_frame}"
+        );
+        samples.push(VideoTimingSample {
+            de: dut.video_de,
+            hs: dut.video_hs,
+            vs: dut.video_vs,
+        });
+        clock_cycle!(&mut dut);
+    }
+
+    for (cycle_in_frame, sample) in samples.iter().enumerate() {
+        assert_eq!(
+            *sample,
+            expected_video_timing(cycle_in_frame),
+            "underrun frame timing mismatch at frame cycle {cycle_in_frame}"
+        );
+    }
 }
 
 #[test]

@@ -25,7 +25,7 @@ module gfx2d_peripheral_test_wrapper (
         .VIDEO_ACTIVE_HEIGHT(16),
         .VIDEO_H_FRONT_PORCH(1),
         .VIDEO_H_SYNC_WIDTH(1),
-        .VIDEO_H_BACK_PORCH(8),
+        .VIDEO_H_BACK_PORCH(16),
         .VIDEO_V_FRONT_PORCH(1),
         .VIDEO_V_SYNC_WIDTH(1),
         .VIDEO_V_BACK_PORCH(1),

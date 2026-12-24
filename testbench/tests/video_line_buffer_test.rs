@@ -51,6 +51,7 @@ fn clear_inputs(dut: &mut VideoLineBufferTestWrapper) {
     dut.rd_line_release = 0;
     dut.rd_req_valid = 0;
     dut.rd_req_slot = 0;
+    dut.rd_req_line_y = 0;
 }
 
 fn reset_sync(dut: &mut VideoLineBufferTestWrapper) {
@@ -340,6 +341,7 @@ fn test_video_line_buffer_async_slow_writer_fast_reader_and_request() {
     assert_eq!(dut.rd_req_ready, 1);
     dut.rd_req_valid = 1;
     dut.rd_req_slot = 1;
+    dut.rd_req_line_y = 0x9;
     tick_r(&mut dut);
     dut.rd_req_valid = 0;
     // Keep reader running fast while waiting for the request to cross.
@@ -357,12 +359,14 @@ fn test_video_line_buffer_async_slow_writer_fast_reader_and_request() {
         assert!(wait_cycles < 8, "request did not cross into write domain");
     }
     assert_eq!(dut.wr_req_slot, 1, "request must carry selected slot");
+    assert_eq!(dut.wr_req_line_y, 0x9, "request must carry source line_y");
     tick_w(&mut dut);
     assert_eq!(
         dut.wr_req_valid, 1,
         "request must stay valid until accepted"
     );
     assert_eq!(dut.wr_req_slot, 1);
+    assert_eq!(dut.wr_req_line_y, 0x9);
 
     dut.wr_req_ready = 1;
     tick_w(&mut dut);

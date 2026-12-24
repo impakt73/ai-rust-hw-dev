@@ -711,6 +711,7 @@ pub fn create_gfx2d_peripheral_runtime() -> Result<VerilatorRuntime, Box<dyn std
         "memory/sync_dpram.sv",
         "primitives/video_sync.sv",
         "primitives/tile_lookup_pipe.sv",
+        "primitives/video_line_buffer.sv",
         "peripherals/gfx2d_peripheral.sv",
         "wrappers/gfx2d_peripheral_test_wrapper.sv",
     ])
