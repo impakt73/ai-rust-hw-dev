@@ -1,12 +1,15 @@
 use riscv_core::AsDynamicVerilatedModel;
 use riscv_core::{create_gfx2d_peripheral_runtime, Gfx2dPeripheralTestWrapper};
-use riscv_shared::bus::{gfx2d_control_addr, GFX2D_CONTROL_ENABLE};
+use riscv_shared::bus::{
+    gfx2d_bus_master_addr, gfx2d_control_addr, GFX2D_BUS_MASTER_WRITE_VALUE, GFX2D_CONTROL_ENABLE,
+};
 
 const GFX2D_BASE_ADDR: u32 = 0x3000_0000;
 const GFX2D_SCROLL_X_ADDR: u32 = GFX2D_BASE_ADDR;
 const GFX2D_SCROLL_Y_ADDR: u32 = GFX2D_BASE_ADDR + 4;
 const GFX2D_CONTROL_ADDR: u32 = gfx2d_control_addr();
 const GFX2D_FRAME_INDEX_ADDR: u32 = GFX2D_BASE_ADDR + 12;
+const GFX2D_BUS_MASTER_ADDR_ADDR: u32 = gfx2d_bus_master_addr();
 const GFX2D_CHAR_MAP_BASE_ADDR: u32 = GFX2D_BASE_ADDR + 0x1000;
 const GFX2D_FONT_BASE_ADDR: u32 = GFX2D_BASE_ADDR + 0x2000;
 const GFX2D_PALETTE_BASE_ADDR: u32 = GFX2D_BASE_ADDR + 0x6000;
@@ -55,6 +58,9 @@ fn clear_inputs(dut: &mut Gfx2dPeripheralTestWrapper) {
     dut.mem_a_size = 0;
     dut.mem_a_valid = 0;
     dut.mem_d_ready = 0;
+    dut.master_mem_a_ready = 0;
+    dut.master_mem_d_rdata = 0;
+    dut.master_mem_d_valid = 0;
 }
 
 trait ClockDriver {
@@ -1120,6 +1126,112 @@ fn test_gfx2d_subword_mmio_accesses_are_ignored() {
             0,
             "unaligned frame index reads should return zero"
         );
+    });
+}
+
+#[test]
+fn test_gfx2d_bus_master_write_is_triggered_once_and_clears_address() {
+    with_gfx2d_dut!(|dut| {
+        reset(&mut dut);
+        assert_eq!(read_access(&mut dut, GFX2D_BUS_MASTER_ADDR_ADDR), 0);
+        assert_eq!(dut.master_mem_a_valid, 0);
+        assert_eq!(dut.master_mem_d_ready, 0);
+
+        // Hold the master address phase so the register remains readable while
+        // the bus master request is in flight.
+        dut.master_mem_a_ready = 0;
+        write_access(&mut dut, GFX2D_BUS_MASTER_ADDR_ADDR, 0x7000_0100);
+        assert_eq!(
+            read_access(&mut dut, GFX2D_BUS_MASTER_ADDR_ADDR),
+            0x7000_0100,
+            "bus master address register should read back while the write is pending"
+        );
+
+        let mut saw_address_phase = false;
+        for _ in 0..64 {
+            if dut.master_mem_a_valid != 0 {
+                saw_address_phase = true;
+                break;
+            }
+            AlignedClock.tick(&mut dut);
+        }
+        assert!(
+            saw_address_phase,
+            "bus master did not assert its address phase"
+        );
+        assert_eq!(dut.master_mem_a_addr, 0x7000_0100);
+        assert_eq!(dut.master_mem_a_wdata, GFX2D_BUS_MASTER_WRITE_VALUE);
+        assert_eq!(dut.master_mem_a_we, 1);
+        assert_eq!(dut.master_mem_a_size, MEM_SIZE_WORD);
+
+        // A register write must still complete while the master is stalled, and
+        // the newer address must remain queued for a second write.
+        write_access(&mut dut, GFX2D_BUS_MASTER_ADDR_ADDR, 0x7000_0200);
+        assert_eq!(
+            read_access(&mut dut, GFX2D_BUS_MASTER_ADDR_ADDR),
+            0x7000_0200
+        );
+
+        // Complete the first address phase and write response.
+        dut.master_mem_a_ready = 1;
+        AlignedClock.tick(&mut dut);
+        dut.master_mem_a_ready = 0;
+        dut.eval();
+        assert_eq!(dut.master_mem_a_valid, 0);
+        assert_eq!(dut.master_mem_d_ready, 1);
+
+        dut.master_mem_d_rdata = 0;
+        dut.master_mem_d_valid = 1;
+        AlignedClock.tick(&mut dut);
+        dut.master_mem_d_valid = 0;
+        dut.eval();
+        assert_eq!(dut.master_mem_d_ready, 0);
+
+        // The queued second address should trigger the next master write.
+        let mut saw_second_address_phase = false;
+        for _ in 0..64 {
+            if dut.master_mem_a_valid != 0 {
+                saw_second_address_phase = true;
+                break;
+            }
+            AlignedClock.tick(&mut dut);
+        }
+        assert!(
+            saw_second_address_phase,
+            "queued bus master address did not trigger a second write"
+        );
+        assert_eq!(dut.master_mem_a_addr, 0x7000_0200);
+        assert_eq!(dut.master_mem_a_wdata, GFX2D_BUS_MASTER_WRITE_VALUE);
+
+        dut.master_mem_a_ready = 1;
+        AlignedClock.tick(&mut dut);
+        dut.master_mem_a_ready = 0;
+        dut.eval();
+        assert_eq!(dut.master_mem_d_ready, 1);
+        dut.master_mem_d_valid = 1;
+        AlignedClock.tick(&mut dut);
+        dut.master_mem_d_valid = 0;
+        dut.eval();
+
+        let mut address_cleared = false;
+        for _ in 0..64 {
+            if read_access(&mut dut, GFX2D_BUS_MASTER_ADDR_ADDR) == 0 {
+                address_cleared = true;
+                break;
+            }
+        }
+        assert!(
+            address_cleared,
+            "bus master address register must clear to zero after completion"
+        );
+
+        for _ in 0..32 {
+            AlignedClock.tick(&mut dut);
+            assert_eq!(
+                dut.master_mem_a_valid, 0,
+                "cleared bus master register must not retrigger writes"
+            );
+        }
     });
 }
 

@@ -73,7 +73,22 @@ module top_sim_test_wrapper (
 
     top #(
         .ENABLE_AUDIOSYS(1'b1),
-        .AUDIOSYS_FIFO_DEPTH(2)
+        .AUDIOSYS_FIFO_DEPTH(2),
+        .ENABLE_GFX2D(1'b1),
+        .GFX2D_VIDEO_ACTIVE_WIDTH(16),
+        .GFX2D_VIDEO_ACTIVE_HEIGHT(16),
+        .GFX2D_VIDEO_H_FRONT_PORCH(1),
+        .GFX2D_VIDEO_H_SYNC_WIDTH(1),
+        .GFX2D_VIDEO_H_BACK_PORCH(16),
+        .GFX2D_VIDEO_V_FRONT_PORCH(1),
+        .GFX2D_VIDEO_V_SYNC_WIDTH(1),
+        .GFX2D_VIDEO_V_BACK_PORCH(1),
+        .GFX2D_VIDEO_HSYNC_ACTIVE_HIGH(1'b0),
+        .GFX2D_VIDEO_VSYNC_ACTIVE_HIGH(1'b0),
+        .GFX2D_TILE_WIDTH(8),
+        .GFX2D_TILE_HEIGHT(8),
+        .GFX2D_TILE_COLUMNS(2),
+        .GFX2D_TILE_ROWS(2)
     ) u_top (
         .clk(clk),
         .video_clk(video_clk),

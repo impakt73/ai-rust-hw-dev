@@ -48,6 +48,16 @@ module gfx2d_peripheral #(
     output logic [31:0]      mem_d_rdata,
     output logic             mem_d_valid,
     input  wire logic        mem_d_ready,
+    // Bus master write interface (sys_clk domain)
+    output logic [31:0]      master_mem_a_addr,
+    output logic [31:0]      master_mem_a_wdata,
+    output logic             master_mem_a_we,
+    output logic [1:0]       master_mem_a_size,
+    output logic             master_mem_a_valid,
+    input  wire logic        master_mem_a_ready,
+    input  wire logic [31:0] master_mem_d_rdata,
+    input  wire logic        master_mem_d_valid,
+    output logic             master_mem_d_ready,
     output logic [23:0]      video_rgb,
     output logic             video_de,
     output logic             video_hs,
@@ -62,6 +72,10 @@ module gfx2d_peripheral #(
     localparam logic [15:0] REG_SCROLL_Y = 16'h0004;
     localparam logic [15:0] REG_CONTROL = 16'h0008;
     localparam logic [15:0] REG_FRAME_INDEX = 16'h000C;
+    localparam logic [15:0] REG_BUS_MASTER_ADDR = 16'h0010;
+    // Fixed payload written by the proof-of-concept bus master. Keep in sync
+    // with riscv_shared::bus::GFX2D_BUS_MASTER_WRITE_VALUE.
+    localparam logic [31:0] BUS_MASTER_WRITE_VALUE = 32'h5A5A_A5A5;
     localparam logic [15:0] CHAR_MAP_BASE_OFFSET = 16'h1000;
     localparam logic [15:0] FONT_BASE_OFFSET = 16'h2000;
     localparam logic [15:0] PALETTE_BASE_OFFSET = 16'h6000;
@@ -142,6 +156,31 @@ module gfx2d_peripheral #(
     logic [31:0] scroll_y_reg;
     logic        video_enable_reg;
     logic [31:0] frame_index_reg;
+
+    // Bus master request staging (render_clk register -> sys_clk master engine)
+    logic [31:0] bus_master_addr_reg;
+    logic        bus_master_inflight_reg;
+    logic        bus_master_rewritten_reg;
+    logic        bus_master_addr_write;
+    logic        bus_master_launch;
+    logic        bus_master_launch_fire;
+    logic        bus_master_cdc_src_ready;
+    logic        bus_master_cdc_dst_valid;
+    logic        bus_master_cdc_dst_ready;
+    logic [31:0] bus_master_cdc_dst_addr;
+    logic        bus_master_done_toggle_sys;
+    logic        bus_master_done_toggle_sync;
+    logic        bus_master_done_toggle_seen;
+    logic        bus_master_done_event;
+
+    typedef enum logic [1:0] {
+        BM_IDLE = 2'd0,
+        BM_ADDR = 2'd1,
+        BM_RESP = 2'd2
+    } bus_master_state_t;
+
+    bus_master_state_t bus_master_state;
+    logic [31:0] bus_master_target_addr;
 
     // Scanout-domain state and CDC signals.
     logic        video_enable_sync_video;
@@ -372,6 +411,12 @@ module gfx2d_peripheral #(
     assign palette_ram_waddr = PALETTE_ADDR_WIDTH'((periph_addr_offset - PALETTE_BASE_OFFSET) >> 2);
     assign palette_ram_wdata = periph_mem_a_wdata[23:0];
 
+    assign bus_master_addr_write =
+        periph_mem_a_handshake &&
+        periph_reg_access &&
+        periph_mem_a_we &&
+        (periph_addr_offset == REG_BUS_MASTER_ADDR);
+
     assign video_skip = 1'b0;
 
     // Render/MMIO domain: register storage, response path, and frame-index
@@ -413,11 +458,122 @@ module gfx2d_peripheral #(
                             REG_SCROLL_Y: response_data <= scroll_y_reg;
                             REG_CONTROL: response_data <= {31'h0000_0000, video_enable_reg};
                             REG_FRAME_INDEX: response_data <= frame_index_reg;
+                            REG_BUS_MASTER_ADDR: response_data <= bus_master_addr_reg;
                             default: response_data <= 32'h0000_0000;
                         endcase
                     end
                 end
             end
+        end
+    end
+
+    // Bus master MMIO register / trigger state in the render/MMIO clock domain.
+    // The register write path is independent of the master engine: the bus
+    // master request crosses to sys_clk through a CDC handshake, and completion
+    // returns through a synchronized toggle that clears the register (unless
+    // software rewrote the register while the previous write was in flight).
+    assign bus_master_launch =
+        (bus_master_addr_reg != 32'h0000_0000) && !bus_master_inflight_reg;
+    assign bus_master_launch_fire = bus_master_launch && bus_master_cdc_src_ready;
+    assign bus_master_done_event =
+        (bus_master_done_toggle_sync != bus_master_done_toggle_seen);
+
+    always_ff @(posedge render_clk) begin
+        if (render_rst) begin
+            bus_master_addr_reg <= 32'h0000_0000;
+            bus_master_inflight_reg <= 1'b0;
+            bus_master_rewritten_reg <= 1'b0;
+            bus_master_done_toggle_seen <= 1'b0;
+        end else begin
+            if (bus_master_done_event) begin
+                bus_master_done_toggle_seen <= bus_master_done_toggle_sync;
+            end
+
+            if (bus_master_done_event) begin
+                bus_master_inflight_reg <= 1'b0;
+            end else if (bus_master_launch_fire) begin
+                bus_master_inflight_reg <= 1'b1;
+            end
+
+            if (bus_master_addr_write) begin
+                bus_master_addr_reg <= periph_mem_a_wdata;
+            end else if (bus_master_done_event && !bus_master_rewritten_reg) begin
+                bus_master_addr_reg <= 32'h0000_0000;
+            end
+
+            if (bus_master_done_event) begin
+                bus_master_rewritten_reg <= 1'b0;
+            end else if (bus_master_addr_write) begin
+                bus_master_rewritten_reg <= bus_master_inflight_reg || bus_master_launch_fire;
+            end else if (bus_master_launch_fire) begin
+                bus_master_rewritten_reg <= 1'b0;
+            end
+        end
+    end
+
+    cdc_handshake #(
+        .WIDTH(32),
+        .SYNC_STAGES(BUS_CDC_SYNC_STAGES)
+    ) bus_master_req_cdc (
+        .src_clk(render_clk),
+        .dst_clk(sys_clk),
+        .src_rst(render_rst),
+        .dst_rst(rst),
+        .src_valid(bus_master_launch),
+        .src_ready(bus_master_cdc_src_ready),
+        .src_data(bus_master_addr_reg),
+        .dst_valid(bus_master_cdc_dst_valid),
+        .dst_ready(bus_master_cdc_dst_ready),
+        .dst_data(bus_master_cdc_dst_addr)
+    );
+
+    ff_sync #(
+        .STAGES(BUS_CDC_SYNC_STAGES),
+        .WIDTH(1),
+        .RESET_VALUE(1'b0)
+    ) bus_master_done_sync (
+        .clk(render_clk),
+        .rst(render_rst),
+        .din(bus_master_done_toggle_sys),
+        .dout(bus_master_done_toggle_sync)
+    );
+
+    assign bus_master_cdc_dst_ready = (bus_master_state == BM_IDLE);
+
+    assign master_mem_a_addr = bus_master_target_addr;
+    assign master_mem_a_wdata = BUS_MASTER_WRITE_VALUE;
+    assign master_mem_a_we = 1'b1;
+    assign master_mem_a_size = 2'b10;
+    assign master_mem_a_valid = (bus_master_state == BM_ADDR);
+    assign master_mem_d_ready = (bus_master_state == BM_RESP);
+
+    always_ff @(posedge sys_clk) begin
+        if (rst) begin
+            bus_master_state <= BM_IDLE;
+            bus_master_done_toggle_sys <= 1'b0;
+        end else begin
+            case (bus_master_state)
+                BM_IDLE: begin
+                    if (bus_master_cdc_dst_valid) begin
+                        bus_master_target_addr <= bus_master_cdc_dst_addr;
+                        bus_master_state <= BM_ADDR;
+                    end
+                end
+                BM_ADDR: begin
+                    if (master_mem_a_ready) begin
+                        bus_master_state <= BM_RESP;
+                    end
+                end
+                BM_RESP: begin
+                    if (master_mem_d_valid) begin
+                        bus_master_state <= BM_IDLE;
+                        bus_master_done_toggle_sys <= ~bus_master_done_toggle_sys;
+                    end
+                end
+                default: begin
+                    bus_master_state <= BM_IDLE;
+                end
+            endcase
         end
     end
 

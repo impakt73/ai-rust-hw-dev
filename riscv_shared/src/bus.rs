@@ -54,6 +54,7 @@ pub const GFX2D_SCROLL_X_OFFSET: u32 = 0x0000;
 pub const GFX2D_SCROLL_Y_OFFSET: u32 = 0x0004;
 pub const GFX2D_CONTROL_OFFSET: u32 = 0x0008;
 pub const GFX2D_FRAME_INDEX_OFFSET: u32 = 0x000C;
+pub const GFX2D_BUS_MASTER_ADDR_OFFSET: u32 = 0x0010;
 pub const GFX2D_CHAR_MAP_OFFSET: u32 = 0x1000;
 pub const GFX2D_CHAR_MAP_SIZE: u32 = 0x0400;
 pub const GFX2D_FONT_OFFSET: u32 = 0x2000;
@@ -64,9 +65,17 @@ pub const GFX2D_PALETTE_SIZE: u32 = 0x0400;
 /// GFX2D CONTROL register bit masks
 pub const GFX2D_CONTROL_ENABLE: u32 = 1 << 0;
 
+/// Fixed word written by the GFX2D proof-of-concept bus master.
+pub const GFX2D_BUS_MASTER_WRITE_VALUE: u32 = 0x5A5A_A5A5;
+
 /// Returns the memory-mapped address of the GFX2D CONTROL register.
 pub const fn gfx2d_control_addr() -> u32 {
     GFX2D_BASE + GFX2D_CONTROL_OFFSET
+}
+
+/// Returns the memory-mapped address of the GFX2D BUS_MASTER_ADDR register.
+pub const fn gfx2d_bus_master_addr() -> u32 {
+    GFX2D_BASE + GFX2D_BUS_MASTER_ADDR_OFFSET
 }
 
 /// System Controller Peripheral (RTL)

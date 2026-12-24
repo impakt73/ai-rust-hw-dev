@@ -259,6 +259,17 @@ module top #(
     logic        gfx2d_mem_d_valid;
     logic        gfx2d_mem_d_ready;
 
+    // GFX2D bus master interface signals (sys_clk domain)
+    logic [31:0] gfx2d_master_mem_a_addr;
+    logic [31:0] gfx2d_master_mem_a_wdata;
+    logic        gfx2d_master_mem_a_we;
+    logic [1:0]  gfx2d_master_mem_a_size;
+    logic        gfx2d_master_mem_a_valid;
+    logic        gfx2d_master_mem_a_ready;
+    logic [31:0] gfx2d_master_mem_d_rdata;
+    logic        gfx2d_master_mem_d_valid;
+    logic        gfx2d_master_mem_d_ready;
+
     // ============================================================
     // Audiosys Peripheral Interface Signals
     // ============================================================
@@ -336,17 +347,24 @@ module top #(
     logic        apf_bus_mem_d_ready;
 
     // registered_bus uses fixed-priority arbitration: host stays highest priority,
-    // the optional APF bridge sits ahead of the CPU path, and the CPU remains lowest.
-    localparam int unsigned NON_APF_MASTER_COUNT = 2;
+    // the optional APF bridge sits ahead of the CPU path, and the GFX2D bus master
+    // remains lowest so CPU MMIO accesses are never blocked behind master writes.
+    localparam int unsigned NON_APF_MASTER_COUNT = 3;
     localparam int unsigned HOST_RTL_MASTER_INDEX = 0;
     localparam int unsigned APF_BRIDGE_MASTER_INDEX = 1;
     localparam int unsigned CPU_RTL_MASTER_INDEX = ENABLE_APF_BUS_BRIDGE ? 2 : 1;
+    localparam int unsigned GFX2D_RTL_MASTER_INDEX =
+        CPU_RTL_MASTER_INDEX + 1;
     localparam int unsigned HOST_RTL_MASTER_ADDR_BIT_OFFSET = 32 * HOST_RTL_MASTER_INDEX;
     localparam int unsigned HOST_RTL_MASTER_SIZE_BIT_OFFSET = 2 * HOST_RTL_MASTER_INDEX;
     localparam int unsigned APF_BRIDGE_MASTER_ADDR_BIT_OFFSET = 32 * APF_BRIDGE_MASTER_INDEX;
     localparam int unsigned APF_BRIDGE_MASTER_SIZE_BIT_OFFSET = 2 * APF_BRIDGE_MASTER_INDEX;
     localparam int unsigned CPU_RTL_MASTER_ADDR_BIT_OFFSET = 32 * CPU_RTL_MASTER_INDEX;
     localparam int unsigned CPU_RTL_MASTER_SIZE_BIT_OFFSET = 2 * CPU_RTL_MASTER_INDEX;
+    localparam int unsigned GFX2D_RTL_MASTER_ADDR_BIT_OFFSET =
+        32 * GFX2D_RTL_MASTER_INDEX;
+    localparam int unsigned GFX2D_RTL_MASTER_SIZE_BIT_OFFSET =
+        2 * GFX2D_RTL_MASTER_INDEX;
     localparam int unsigned NUM_RTL_MASTERS =
         NON_APF_MASTER_COUNT + (ENABLE_APF_BUS_BRIDGE ? 1 : 0);
 
@@ -569,6 +587,30 @@ module top #(
             assign registered_slave_mem_d_rdata[(32*GFX2D_SLAVE_INDEX)+31 -: 32] = gfx2d_mem_d_rdata;
             assign registered_slave_mem_d_valid[GFX2D_SLAVE_INDEX] = gfx2d_mem_d_valid;
             assign gfx2d_mem_d_ready = registered_slave_mem_d_ready[GFX2D_SLAVE_INDEX];
+
+            assign registered_master_mem_a_addr[
+                GFX2D_RTL_MASTER_ADDR_BIT_OFFSET+31 -: 32
+            ] = gfx2d_master_mem_a_addr;
+            assign registered_master_mem_a_wdata[
+                GFX2D_RTL_MASTER_ADDR_BIT_OFFSET+31 -: 32
+            ] = gfx2d_master_mem_a_wdata;
+            assign registered_master_mem_a_we[GFX2D_RTL_MASTER_INDEX] =
+                gfx2d_master_mem_a_we;
+            assign registered_master_mem_a_size[
+                GFX2D_RTL_MASTER_SIZE_BIT_OFFSET+1 -: 2
+            ] = gfx2d_master_mem_a_size;
+            assign registered_master_mem_a_valid[GFX2D_RTL_MASTER_INDEX] =
+                gfx2d_master_mem_a_valid;
+            assign gfx2d_master_mem_a_ready =
+                registered_master_mem_a_ready[GFX2D_RTL_MASTER_INDEX];
+            assign gfx2d_master_mem_d_rdata =
+                registered_master_mem_d_rdata[
+                    GFX2D_RTL_MASTER_ADDR_BIT_OFFSET+31 -: 32
+                ];
+            assign gfx2d_master_mem_d_valid =
+                registered_master_mem_d_valid[GFX2D_RTL_MASTER_INDEX];
+            assign registered_master_mem_d_ready[GFX2D_RTL_MASTER_INDEX] =
+                gfx2d_master_mem_d_ready;
         end else begin : gen_gfx2d_bus_disabled
             assign gfx2d_mem_a_addr = 32'h0000_0000;
             assign gfx2d_mem_a_wdata = 32'h0000_0000;
@@ -576,6 +618,29 @@ module top #(
             assign gfx2d_mem_a_size = 2'b00;
             assign gfx2d_mem_a_valid = 1'b0;
             assign gfx2d_mem_d_ready = 1'b0;
+
+            assign gfx2d_master_mem_a_addr = 32'h0000_0000;
+            assign gfx2d_master_mem_a_wdata = 32'h0000_0000;
+            assign gfx2d_master_mem_a_we = 1'b0;
+            assign gfx2d_master_mem_a_size = 2'b00;
+            assign gfx2d_master_mem_a_valid = 1'b0;
+            assign gfx2d_master_mem_a_ready = 1'b0;
+            assign gfx2d_master_mem_d_rdata = 32'h0000_0000;
+            assign gfx2d_master_mem_d_valid = 1'b0;
+            assign gfx2d_master_mem_d_ready = 1'b0;
+
+            assign registered_master_mem_a_addr[
+                GFX2D_RTL_MASTER_ADDR_BIT_OFFSET+31 -: 32
+            ] = 32'h0000_0000;
+            assign registered_master_mem_a_wdata[
+                GFX2D_RTL_MASTER_ADDR_BIT_OFFSET+31 -: 32
+            ] = 32'h0000_0000;
+            assign registered_master_mem_a_we[GFX2D_RTL_MASTER_INDEX] = 1'b0;
+            assign registered_master_mem_a_size[
+                GFX2D_RTL_MASTER_SIZE_BIT_OFFSET+1 -: 2
+            ] = 2'b00;
+            assign registered_master_mem_a_valid[GFX2D_RTL_MASTER_INDEX] = 1'b0;
+            assign registered_master_mem_d_ready[GFX2D_RTL_MASTER_INDEX] = 1'b0;
         end
     endgenerate
 
@@ -623,7 +688,8 @@ module top #(
 
     assign sys_bus_handshake =
         (host_mem_d_valid && host_mem_d_ready) ||
-        (cpu_to_arb_d_valid && cpu_to_arb_d_ready);
+        (cpu_to_arb_d_valid && cpu_to_arb_d_ready) ||
+        (gfx2d_master_mem_d_valid && gfx2d_master_mem_d_ready);
 
     // ============================================================
     // Registered Bus Instantiation
@@ -900,6 +966,15 @@ module top #(
                 .mem_d_rdata(gfx2d_mem_d_rdata),
                 .mem_d_valid(gfx2d_mem_d_valid),
                 .mem_d_ready(gfx2d_mem_d_ready),
+                .master_mem_a_addr(gfx2d_master_mem_a_addr),
+                .master_mem_a_wdata(gfx2d_master_mem_a_wdata),
+                .master_mem_a_we(gfx2d_master_mem_a_we),
+                .master_mem_a_size(gfx2d_master_mem_a_size),
+                .master_mem_a_valid(gfx2d_master_mem_a_valid),
+                .master_mem_a_ready(gfx2d_master_mem_a_ready),
+                .master_mem_d_rdata(gfx2d_master_mem_d_rdata),
+                .master_mem_d_valid(gfx2d_master_mem_d_valid),
+                .master_mem_d_ready(gfx2d_master_mem_d_ready),
                 .video_rgb(video_rgb),
                 .video_de(video_de),
                 .video_skip(video_skip),
