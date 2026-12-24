@@ -466,6 +466,7 @@ pub fn create_cpu_runtime() -> Result<VerilatorRuntime, Box<dyn std::error::Erro
         "io/i2s_serializer.sv",
         "io/sys_led_controller.sv",           // System LED controller
         "peripherals/audiosys_peripheral.sv", // Audio MMIO peripheral
+        "peripherals/gfx2d_core.sv",          // GFX2D render core
         "peripherals/gfx2d_peripheral.sv",    // GFX2D peripheral
         "peripherals/sram_peripheral.sv",     // SRAM peripheral
         "memory/sram.sv",                     // SRAM module used by SRAM peripheral
@@ -712,6 +713,7 @@ pub fn create_gfx2d_peripheral_runtime() -> Result<VerilatorRuntime, Box<dyn std
         "primitives/video_sync.sv",
         "primitives/tile_lookup_pipe.sv",
         "primitives/video_line_buffer.sv",
+        "peripherals/gfx2d_core.sv",
         "peripherals/gfx2d_peripheral.sv",
         "wrappers/gfx2d_peripheral_test_wrapper.sv",
     ])
