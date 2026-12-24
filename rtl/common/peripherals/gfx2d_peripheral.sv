@@ -2,19 +2,31 @@
 
 // GFX2D Peripheral
 //
-// Provides the CPU MMIO-accessible character map, font, and palette memories,
-// plus a line-buffer-backed video scanout path. The render-side line generator
-// is inlined below: it accepts scanout line requests (slot, line_y), renders
-// one complete active scan line via tile_lookup_pipe into the requested
-// video_line_buffer slot, and commits the line on the final pixel write.
+// Display-side wrapper around gfx2d_core. It provides the CPU MMIO register
+// map, the render/MMIO clock-domain CDC boundary, the bus-master POC engine,
+// and the line-buffer-backed video scanout path. Scanout owns video timing,
+// prefetch/swap scheduling, underrun discard, video enable latching, and the
+// FRAME_INDEX snapshot.
 //
-// Frame-latched scroll: SCROLL_X/SCROLL_Y are snapshotted when the line_y == 0
-// request is accepted (scanout issues line 0 at vblank_start). Subsequent lines
-// in the frame use the latched values, so mid-frame scroll writes take effect
-// on the next frame.
+// The render-side line generator (character map/font/palette memories,
+// tile_lookup_pipe, line-renderer FSM, and frame-latched scroll) lives in
+// gfx2d_core, which is instantiated here. gfx2d_core accepts line requests
+// (slot, line_y), renders one complete active scan line, and emits pixels plus
+// line commit to video_line_buffer. video_line_buffer stays in this display
+// wrapper so a future variant can choose a different consumer clock/slot
+// configuration.
+//
+// Wrapper-specific MMIO (SCROLL_X/Y, CONTROL, FRAME_INDEX, BUS_MASTER_ADDR) is
+// decoded here and drives gfx2d_core's RAM write ports and scroll inputs. This
+// is the extension boundary for future wrapper-specific registers/status.
+//
+// Frame-latched scroll: SCROLL_X/SCROLL_Y are snapshotted by gfx2d_core when
+// the line_y == 0 request is accepted (scanout issues line 0 at
+// vblank_start). Subsequent lines in the frame use the latched values, so
+// mid-frame scroll writes take effect on the next frame.
 //
 // A request is accepted even if its target slot is still owned by the scanout
-// domain; the renderer then waits for wr_slot_writable[slot] before issuing
+// domain; gfx2d_core then waits for wr_slot_writable[slot] before issuing
 // lookup requests or pixel writes. This avoids spurious line-buffer overflow
 // while the slot release toggle synchronizes.
 
@@ -206,18 +218,12 @@ module gfx2d_peripheral #(
     logic [CHARMAP_ADDR_WIDTH-1:0] char_ram_waddr;
     logic [7:0] char_ram_wdata;
     logic       char_ram_we;
-    logic [CHARMAP_ADDR_WIDTH-1:0] char_mem_addr;
-    logic [7:0] char_mem_rdata;
     logic [FONT_ADDR_WIDTH-1:0] font_ram_waddr;
     logic [7:0] font_ram_wdata;
     logic       font_ram_we;
-    logic [FONT_ADDR_WIDTH-1:0] font_mem_addr;
-    logic [7:0] font_mem_rdata;
     logic [PALETTE_ADDR_WIDTH-1:0] palette_ram_waddr;
     logic [23:0] palette_ram_wdata;
     logic        palette_ram_we;
-    logic [7:0] palette_mem_addr;
-    logic [23:0] palette_mem_rdata;
     logic        lb_wr_req_valid;
     logic        lb_wr_req_ready;
     logic        lb_wr_req_slot;
@@ -241,29 +247,6 @@ module gfx2d_peripheral #(
     logic        lb_rd_req_ready;
     logic        lb_rd_req_slot;
     logic [ACTIVE_Y_WIDTH-1:0] lb_rd_req_line_y;
-
-    // Renderer / line generation state.
-    typedef enum logic [1:0] {
-        ST_IDLE = 2'd0,
-        ST_WAIT_SLOT = 2'd1,
-        ST_RUN = 2'd2
-    } renderer_state_t;
-
-    renderer_state_t renderer_state;
-    logic cur_slot;
-    logic [ACTIVE_Y_WIDTH-1:0] cur_line_y;
-    logic [SCROLL_X_WIDTH-1:0] frame_scroll_x;
-    logic [SCROLL_Y_WIDTH-1:0] frame_scroll_y;
-    logic send_active;
-    logic [ACTIVE_X_WIDTH-1:0] req_x_counter;
-    logic [ACTIVE_X_WIDTH-1:0] resp_x_counter;
-
-    logic req_fire;
-    logic lookup_req_valid;
-    logic lookup_resp_valid;
-    logic [23:0] lookup_resp_rgb;
-    logic lookup_resp_sideband_unused;
-    logic resp_write;
 
     // Scanout scheduling / swap / prefetch state.
     logic [LINE_COUNT_WIDTH-1:0] plan_remaining;
@@ -632,158 +615,43 @@ module gfx2d_peripheral #(
     );
 
     // -------------------------------------------------------------------------
-    // Renderer / line generation + tile_lookup_pipe
+    // Render core (memories + tile lookup + line renderer)
     // -------------------------------------------------------------------------
-    // Lines are generated sequentially: x runs from 0 through
-    // VIDEO_ACTIVE_WIDTH-1 and each tile_lookup_pipe response is written into
-    // the requested line-buffer slot. The line is committed on the same cycle
-    // as the final pixel write.
-    //
-    // The line buffer request handshake is ready/valid. lb_wr_req_ready is
-    // combinational from the renderer state (asserted only while idle) because
-    // the line buffer's cdc_handshake destination interface requires a
-    // same-cycle ready response.
-    assign lb_wr_req_ready = (renderer_state == ST_IDLE);
-    assign req_fire = lb_wr_req_valid && lb_wr_req_ready;
-
-    assign lookup_req_valid = (renderer_state == ST_RUN) && send_active;
-
-    tile_lookup_pipe #(
+    // gfx2d_core owns the tile/font/palette memories, tile_lookup_pipe, and
+    // line-renderer FSM/scroll latches. The wrapper owns the MMIO decode above
+    // and connects the core to video_line_buffer's render-domain side.
+    gfx2d_core #(
         .ACTIVE_WIDTH(VIDEO_ACTIVE_WIDTH),
         .ACTIVE_HEIGHT(VIDEO_ACTIVE_HEIGHT),
         .TILE_WIDTH(TILE_WIDTH),
         .TILE_HEIGHT(TILE_HEIGHT),
         .TILE_COLUMNS(TILE_COLUMNS),
         .TILE_ROWS(TILE_ROWS),
-        .MEM_READ_LATENCY(2),
-        .SIDEBAND_WIDTH(1)
-    ) u_tile_lookup_pipe (
+        .NUM_SLOTS(2)
+    ) u_gfx2d_core (
         .clk(render_clk),
         .rst(render_rst),
-        .req_valid(lookup_req_valid),
-        .req_x(req_x_counter),
-        .req_y(cur_line_y),
-        .req_scroll_x(frame_scroll_x),
-        .req_scroll_y(frame_scroll_y),
-        .req_sideband(1'b0),
-        .char_mem_addr(char_mem_addr),
-        .char_mem_rdata(char_mem_rdata),
-        .font_mem_addr(font_mem_addr),
-        .font_mem_rdata(font_mem_rdata),
-        .palette_mem_addr(palette_mem_addr),
-        .palette_mem_rdata(palette_mem_rdata),
-        .resp_valid(lookup_resp_valid),
-        .resp_rgb(lookup_resp_rgb),
-        .resp_sideband(lookup_resp_sideband_unused)
-    );
-
-    assign resp_write = (renderer_state == ST_RUN) && lookup_resp_valid;
-    assign lb_wr_valid = resp_write;
-    assign lb_wr_slot = cur_slot;
-    assign lb_wr_x = resp_x_counter;
-    assign lb_wr_rgb = lookup_resp_rgb;
-    assign lb_wr_line_commit =
-        resp_write && (resp_x_counter == ACTIVE_X_WIDTH'(VIDEO_ACTIVE_WIDTH - 1));
-
-    always_ff @(posedge render_clk) begin
-        if (render_rst) begin
-            renderer_state <= ST_IDLE;
-            send_active <= 1'b0;
-            // Datapath payload registers (cur_slot, cur_line_y, scroll latches,
-            // and counters) are qualified by renderer_state/send_active and are
-            // written before use, so they intentionally are not reset.
-        end else begin
-            case (renderer_state)
-                ST_IDLE: begin
-                    if (req_fire) begin
-                        cur_slot <= lb_wr_req_slot;
-                        cur_line_y <= lb_wr_req_line_y;
-                        if (lb_wr_req_line_y == '0) begin
-                            frame_scroll_x <= scroll_x_reg[SCROLL_X_WIDTH-1:0];
-                            frame_scroll_y <= scroll_y_reg[SCROLL_Y_WIDTH-1:0];
-                        end
-                        if (lb_wr_slot_writable[lb_wr_req_slot]) begin
-                            renderer_state <= ST_RUN;
-                            send_active <= 1'b1;
-                            req_x_counter <= '0;
-                            resp_x_counter <= '0;
-                        end else begin
-                            renderer_state <= ST_WAIT_SLOT;
-                        end
-                    end
-                end
-
-                ST_WAIT_SLOT: begin
-                    if (lb_wr_slot_writable[cur_slot]) begin
-                        renderer_state <= ST_RUN;
-                        send_active <= 1'b1;
-                        req_x_counter <= '0;
-                        resp_x_counter <= '0;
-                    end
-                end
-
-                ST_RUN: begin
-                    if (send_active) begin
-                        if (req_x_counter == ACTIVE_X_WIDTH'(VIDEO_ACTIVE_WIDTH - 1)) begin
-                            send_active <= 1'b0;
-                        end else begin
-                            req_x_counter <= req_x_counter + 1'b1;
-                        end
-                    end
-                    if (resp_write) begin
-                        if (resp_x_counter == ACTIVE_X_WIDTH'(VIDEO_ACTIVE_WIDTH - 1)) begin
-                            renderer_state <= ST_IDLE;
-                        end else begin
-                            resp_x_counter <= resp_x_counter + 1'b1;
-                        end
-                    end
-                end
-
-                default: begin
-                    renderer_state <= ST_IDLE;
-                    send_active <= 1'b0;
-                end
-            endcase
-        end
-    end
-
-    sync_dpram #(
-        .DATA_WIDTH(8),
-        .ADDR_WIDTH(CHARMAP_ADDR_WIDTH)
-    ) u_char_map_ram (
-        .wclk(render_clk),
-        .rclk(render_clk),
-        .we(char_ram_we),
-        .waddr(char_ram_waddr),
-        .wdata(char_ram_wdata),
-        .raddr(char_mem_addr),
-        .rdata(char_mem_rdata)
-    );
-
-    sync_dpram #(
-        .DATA_WIDTH(8),
-        .ADDR_WIDTH(FONT_ADDR_WIDTH)
-    ) u_font_ram (
-        .wclk(render_clk),
-        .rclk(render_clk),
-        .we(font_ram_we),
-        .waddr(font_ram_waddr),
-        .wdata(font_ram_wdata),
-        .raddr(font_mem_addr),
-        .rdata(font_mem_rdata)
-    );
-
-    sync_dpram #(
-        .DATA_WIDTH(24),
-        .ADDR_WIDTH(PALETTE_ADDR_WIDTH)
-    ) u_palette_ram (
-        .wclk(render_clk),
-        .rclk(render_clk),
-        .we(palette_ram_we),
-        .waddr(palette_ram_waddr),
-        .wdata(palette_ram_wdata),
-        .raddr(palette_mem_addr),
-        .rdata(palette_mem_rdata)
+        .char_ram_waddr(char_ram_waddr),
+        .char_ram_wdata(char_ram_wdata),
+        .char_ram_we(char_ram_we),
+        .font_ram_waddr(font_ram_waddr),
+        .font_ram_wdata(font_ram_wdata),
+        .font_ram_we(font_ram_we),
+        .palette_ram_waddr(palette_ram_waddr),
+        .palette_ram_wdata(palette_ram_wdata),
+        .palette_ram_we(palette_ram_we),
+        .scroll_x(scroll_x_reg[SCROLL_X_WIDTH-1:0]),
+        .scroll_y(scroll_y_reg[SCROLL_Y_WIDTH-1:0]),
+        .line_req_valid(lb_wr_req_valid),
+        .line_req_ready(lb_wr_req_ready),
+        .line_req_slot(lb_wr_req_slot),
+        .line_req_line_y(lb_wr_req_line_y),
+        .line_slot_writable(lb_wr_slot_writable),
+        .line_wr_valid(lb_wr_valid),
+        .line_wr_slot(lb_wr_slot),
+        .line_wr_x(lb_wr_x),
+        .line_wr_rgb(lb_wr_rgb),
+        .line_wr_line_commit(lb_wr_line_commit)
     );
 
     // Synchronize the CONTROL enable bit from the render/MMIO domain into the
