@@ -17,8 +17,8 @@ mod common;
 use bus_shared::{AccessSize, HandlerError};
 use common::{
     create_test_runtime, instructions_to_bytes, load_and_boot, read_word_with_timeout,
-    tohost_termination, wait_for_cpu_halt, wait_for_host_write_response, write_word_with_timeout,
-    LONG_TIMEOUT, MEDIUM_TIMEOUT, SHORT_TIMEOUT, TEST_BOOT_PC,
+    run_elf_until_halt, tohost_termination, wait_for_cpu_halt, wait_for_host_write_response,
+    write_word_with_timeout, LONG_TIMEOUT, MEDIUM_TIMEOUT, SHORT_TIMEOUT, TEST_BOOT_PC,
 };
 use device_runtime::{BusRequest, DeviceError};
 use riscv_core::instruction::{addi, andi, beq, blt, bne, lui, lw, ori, sb, sh, sub, sw};
@@ -483,4 +483,13 @@ fn test_host_request_overflow_range_is_rejected() {
         runtime.send_host_request(request),
         Err(DeviceError::HandlerError(HandlerError::InvalidAddressRange))
     ));
+}
+
+#[test]
+fn test_gfx2d_bus_master_elf() {
+    let mut runtime = create_test_runtime();
+    assert_eq!(
+        run_elf_until_halt(runtime.as_mut(), "test_gfx2d_bus_master", LONG_TIMEOUT),
+        Some(SUCCESS_CODE)
+    );
 }

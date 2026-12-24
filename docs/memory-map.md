@@ -126,6 +126,7 @@ the renderer.
 | 0x0004 | SCROLL_Y        | RW     | Vertical scroll value, word access only |
 | 0x0008 | CONTROL         | RW     | Bit 0 enables video output; bits [31:1] are reserved. Reset = 0, so video starts disabled until enabled by software |
 | 0x000C | FRAME_INDEX     | RO     | Frame index: resets to 0 and increments on each `frame_start` pulse |
+| 0x0010 | BUS_MASTER_ADDR | RW     | Non-zero value triggers a one-time 32-bit bus master read-modify-write: reads the word at that address, bitwise-inverts it, and writes it back in place; reads back the pending address and clears to 0 after completion |
 | 0x1000-0x13FF | CHAR_MAP RAM | WO | 8-bit tile IDs, byte access only |
 | 0x2000-0x5FFF | FONT RAM | WO | 8-bit per-pixel palette indices, byte access only |
 | 0x6000-0x63FF | PALETTE RAM | WO | 24-bit RGB entries in 32-bit words, word access only |
@@ -193,10 +194,20 @@ the renderer.
   receives separate per-domain resets (`wr_rst` on `render_clk`, `rd_rst` on `video_clk`) so
   slot ownership toggles clear safely in both domains; `rst` must be asserted long enough to
   be observed by both clocks (a stopped clock domain remains in reset until its clock runs).
+- **Bus master proof of concept:** `BUS_MASTER_ADDR` is stored in the `render_clk` MMIO
+  domain and is always writable/readable independently of the bus master state. A
+  non-zero value is transferred to the `sys_clk` bus master engine through a CDC handshake;
+  the engine performs one word read of that address, bitwise-inverts the returned value,
+  and writes the complemented word back to the same address on the RTL registered bus. It
+  then reports completion back to `render_clk` and clears the register to 0. A CPU write
+  issued while a master operation is in flight is still accepted; the newer non-zero
+  address is preserved and triggers a subsequent read-modify-write after the current one
+  completes.
 - **Constants:** `GFX2D_BASE`, `GFX2D_SIZE`, `GFX2D_SCROLL_X_OFFSET`, `GFX2D_SCROLL_Y_OFFSET`,
   `GFX2D_CONTROL_OFFSET`, `GFX2D_CONTROL_ENABLE`, `gfx2d_control_addr()`,
-  `GFX2D_FRAME_INDEX_OFFSET`, `GFX2D_CHAR_MAP_OFFSET`, `GFX2D_CHAR_MAP_SIZE`,
-  `GFX2D_FONT_OFFSET`, `GFX2D_FONT_SIZE`, `GFX2D_PALETTE_OFFSET`, `GFX2D_PALETTE_SIZE`
+  `GFX2D_FRAME_INDEX_OFFSET`, `GFX2D_BUS_MASTER_ADDR_OFFSET`, `gfx2d_bus_master_addr()`,
+  `GFX2D_CHAR_MAP_OFFSET`, `GFX2D_CHAR_MAP_SIZE`, `GFX2D_FONT_OFFSET`, `GFX2D_FONT_SIZE`,
+  `GFX2D_PALETTE_OFFSET`, `GFX2D_PALETTE_SIZE`
 
 ### Gamepad Peripheral (0x50000000)
 

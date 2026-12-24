@@ -136,3 +136,8 @@ test = false
 name = "test_sdram"
 path = "src/test_sdram.rs"
 test = false
+
+[[bin]]
+name = "test_gfx2d_bus_master"
+path = "src/test_gfx2d_bus_master.rs"
+test = false
