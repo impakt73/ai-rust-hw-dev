@@ -146,3 +146,8 @@ test = false
 name = "test_gfx2d_framebuffer"
 path = "src/test_gfx2d_framebuffer.rs"
 test = false
+
+[[bin]]
+name = "test_gfx2d_framebuffer_image"
+path = "src/test_gfx2d_framebuffer_image.rs"
+test = false
