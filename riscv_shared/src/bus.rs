@@ -65,15 +65,14 @@ pub const GFX2D_PALETTE_SIZE: u32 = 0x0400;
 /// GFX2D CONTROL register bit masks
 pub const GFX2D_CONTROL_ENABLE: u32 = 1 << 0;
 
-/// Fixed word written by the GFX2D proof-of-concept bus master.
-pub const GFX2D_BUS_MASTER_WRITE_VALUE: u32 = 0x5A5A_A5A5;
-
 /// Returns the memory-mapped address of the GFX2D CONTROL register.
 pub const fn gfx2d_control_addr() -> u32 {
     GFX2D_BASE + GFX2D_CONTROL_OFFSET
 }
 
 /// Returns the memory-mapped address of the GFX2D BUS_MASTER_ADDR register.
+/// A non-zero value triggers an in-place word bitwise-NOT operation at that
+/// address, then the register clears to zero on completion.
 pub const fn gfx2d_bus_master_addr() -> u32 {
     GFX2D_BASE + GFX2D_BUS_MASTER_ADDR_OFFSET
 }

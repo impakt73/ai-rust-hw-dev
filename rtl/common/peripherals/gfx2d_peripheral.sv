@@ -48,7 +48,7 @@ module gfx2d_peripheral #(
     output logic [31:0]      mem_d_rdata,
     output logic             mem_d_valid,
     input  wire logic        mem_d_ready,
-    // Bus master write interface (sys_clk domain)
+    // Bus master read/write interface (sys_clk domain)
     output logic [31:0]      master_mem_a_addr,
     output logic [31:0]      master_mem_a_wdata,
     output logic             master_mem_a_we,
@@ -73,9 +73,6 @@ module gfx2d_peripheral #(
     localparam logic [15:0] REG_CONTROL = 16'h0008;
     localparam logic [15:0] REG_FRAME_INDEX = 16'h000C;
     localparam logic [15:0] REG_BUS_MASTER_ADDR = 16'h0010;
-    // Fixed payload written by the proof-of-concept bus master. Keep in sync
-    // with riscv_shared::bus::GFX2D_BUS_MASTER_WRITE_VALUE.
-    localparam logic [31:0] BUS_MASTER_WRITE_VALUE = 32'h5A5A_A5A5;
     localparam logic [15:0] CHAR_MAP_BASE_OFFSET = 16'h1000;
     localparam logic [15:0] FONT_BASE_OFFSET = 16'h2000;
     localparam logic [15:0] PALETTE_BASE_OFFSET = 16'h6000;
@@ -173,14 +170,19 @@ module gfx2d_peripheral #(
     logic        bus_master_done_toggle_seen;
     logic        bus_master_done_event;
 
-    typedef enum logic [1:0] {
-        BM_IDLE = 2'd0,
-        BM_ADDR = 2'd1,
-        BM_RESP = 2'd2
+    // Bus master proof-of-concept FSM: read the word at the programmed
+    // address, invert all bits, and write the result back to that address.
+    typedef enum logic [2:0] {
+        BM_IDLE = 3'd0,
+        BM_READ_ADDR = 3'd1,
+        BM_READ_RESP = 3'd2,
+        BM_WRITE_ADDR = 3'd3,
+        BM_WRITE_RESP = 3'd4
     } bus_master_state_t;
 
     bus_master_state_t bus_master_state;
     logic [31:0] bus_master_target_addr;
+    logic [31:0] bus_master_read_data;
 
     // Scanout-domain state and CDC signals.
     logic        video_enable_sync_video;
@@ -470,8 +472,9 @@ module gfx2d_peripheral #(
     // Bus master MMIO register / trigger state in the render/MMIO clock domain.
     // The register write path is independent of the master engine: the bus
     // master request crosses to sys_clk through a CDC handshake, and completion
-    // returns through a synchronized toggle that clears the register (unless
-    // software rewrote the register while the previous write was in flight).
+    // of the read-modify-write returns through a synchronized toggle that clears
+    // the register (unless software rewrote the register while the previous
+    // operation was in flight).
     assign bus_master_launch =
         (bus_master_addr_reg != 32'h0000_0000) && !bus_master_inflight_reg;
     assign bus_master_launch_fire = bus_master_launch && bus_master_cdc_src_ready;
@@ -541,11 +544,14 @@ module gfx2d_peripheral #(
     assign bus_master_cdc_dst_ready = (bus_master_state == BM_IDLE);
 
     assign master_mem_a_addr = bus_master_target_addr;
-    assign master_mem_a_wdata = BUS_MASTER_WRITE_VALUE;
-    assign master_mem_a_we = 1'b1;
+    assign master_mem_a_wdata =
+        (bus_master_state == BM_WRITE_ADDR) ? ~bus_master_read_data : 32'h0000_0000;
+    assign master_mem_a_we = (bus_master_state == BM_WRITE_ADDR);
     assign master_mem_a_size = 2'b10;
-    assign master_mem_a_valid = (bus_master_state == BM_ADDR);
-    assign master_mem_d_ready = (bus_master_state == BM_RESP);
+    assign master_mem_a_valid =
+        (bus_master_state == BM_READ_ADDR) || (bus_master_state == BM_WRITE_ADDR);
+    assign master_mem_d_ready =
+        (bus_master_state == BM_READ_RESP) || (bus_master_state == BM_WRITE_RESP);
 
     always_ff @(posedge sys_clk) begin
         if (rst) begin
@@ -556,15 +562,26 @@ module gfx2d_peripheral #(
                 BM_IDLE: begin
                     if (bus_master_cdc_dst_valid) begin
                         bus_master_target_addr <= bus_master_cdc_dst_addr;
-                        bus_master_state <= BM_ADDR;
+                        bus_master_state <= BM_READ_ADDR;
                     end
                 end
-                BM_ADDR: begin
+                BM_READ_ADDR: begin
                     if (master_mem_a_ready) begin
-                        bus_master_state <= BM_RESP;
+                        bus_master_state <= BM_READ_RESP;
                     end
                 end
-                BM_RESP: begin
+                BM_READ_RESP: begin
+                    if (master_mem_d_valid) begin
+                        bus_master_read_data <= master_mem_d_rdata;
+                        bus_master_state <= BM_WRITE_ADDR;
+                    end
+                end
+                BM_WRITE_ADDR: begin
+                    if (master_mem_a_ready) begin
+                        bus_master_state <= BM_WRITE_RESP;
+                    end
+                end
+                BM_WRITE_RESP: begin
                     if (master_mem_d_valid) begin
                         bus_master_state <= BM_IDLE;
                         bus_master_done_toggle_sys <= ~bus_master_done_toggle_sys;

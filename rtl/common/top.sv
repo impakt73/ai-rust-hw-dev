@@ -348,7 +348,7 @@ module top #(
 
     // registered_bus uses fixed-priority arbitration: host stays highest priority,
     // the optional APF bridge sits ahead of the CPU path, and the GFX2D bus master
-    // remains lowest so CPU MMIO accesses are never blocked behind master writes.
+    // remains lowest so CPU MMIO accesses are never blocked behind master operations.
     localparam int unsigned NON_APF_MASTER_COUNT = 3;
     localparam int unsigned HOST_RTL_MASTER_INDEX = 0;
     localparam int unsigned APF_BRIDGE_MASTER_INDEX = 1;
