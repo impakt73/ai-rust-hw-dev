@@ -5,6 +5,7 @@
 //! view, command shell, and dynamic device connection management.
 
 mod app;
+mod dump;
 mod headless;
 mod shell;
 mod uart_bench;
@@ -14,6 +15,9 @@ use app::{create_fifo_device, format_timeout_duration, App};
 use clap::{Parser, Subcommand};
 use crossterm::event::{self, Event};
 use device_runtime::{create_device_runtime, BusEvent, DeviceRuntimeType, SimDeviceRuntimeArgs};
+use dump::{
+    parse_buffer_dump_spec, parse_image_dump_spec, BufferDumpSpec, ImageDumpSpec, MemoryDump,
+};
 use ratatui::DefaultTerminal;
 use std::io;
 use std::panic;
@@ -81,6 +85,30 @@ enum RuntimeArgs {
         /// Timeout in seconds waiting for CPU halt or tohost termination
         #[arg(long, default_value_t = 60, value_parser = clap::value_parser!(u64).range(1..))]
         timeout: u64,
+
+        /// Dump a raw memory buffer after successful completion.
+        /// Format: BASE:SIZE:FILE (decimal or 0x-prefixed hex; FILE must end in .bin).
+        /// May be specified multiple times.
+        #[arg(
+            long,
+            value_name = "BASE:SIZE:FILE",
+            value_parser = parse_buffer_dump_spec,
+            action = clap::ArgAction::Append
+        )]
+        dump_buffer: Vec<BufferDumpSpec>,
+
+        /// Dump a 32-bit little-endian XRGB8888 framebuffer image as a PNG after
+        /// successful completion.
+        /// Format: BASE:WIDTH:HEIGHT:STRIDE:FILE (stride/pitch is row bytes;
+        /// values accept decimal or 0x-prefixed hex; FILE must end in .png).
+        /// May be specified multiple times.
+        #[arg(
+            long,
+            value_name = "BASE:WIDTH:HEIGHT:STRIDE:FILE",
+            value_parser = parse_image_dump_spec,
+            action = clap::ArgAction::Append
+        )]
+        dump_image: Vec<ImageDumpSpec>,
     },
     /// Run a bidirectional UART data-integrity benchmark against an FPGA
     UartBench {
@@ -125,15 +153,24 @@ fn main() -> io::Result<()> {
         baud,
         elf,
         timeout,
+        dump_buffer,
+        dump_image,
     }) = &args.runtime
     {
-        let exit_code = match headless::run(device, *baud, elf, Duration::from_secs(*timeout)) {
-            Ok(()) => 0,
-            Err(e) => {
-                eprintln!("fpga-host run error: {e}");
-                1
-            }
-        };
+        let dumps: Vec<MemoryDump> = dump_buffer
+            .iter()
+            .cloned()
+            .map(MemoryDump::Buffer)
+            .chain(dump_image.iter().cloned().map(MemoryDump::Image))
+            .collect();
+        let exit_code =
+            match headless::run(device, *baud, elf, Duration::from_secs(*timeout), &dumps) {
+                Ok(()) => 0,
+                Err(e) => {
+                    eprintln!("fpga-host run error: {e}");
+                    1
+                }
+            };
         std::process::exit(exit_code);
     }
 

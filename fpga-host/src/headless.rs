@@ -5,6 +5,7 @@
 //! initializing the ratatui terminal UI.
 
 use crate::app::create_fifo_device;
+use crate::dump::{write_buffer_dump, write_image_dump, MemoryDump};
 use bus_shared::{AccessSize, BusRequest};
 use device_runtime::{
     create_device_runtime, BusEvent, DeviceRuntime, DeviceRuntimeType, ResetKind, StartupReset,
@@ -30,7 +31,16 @@ const BOOT_STATE_TIMEOUT: Duration = Duration::from_secs(5);
 const BOOT_STATUS_POLL_INTERVAL: Duration = Duration::from_millis(10);
 
 /// Run an ELF in headless mode until the CPU halts or reports tohost termination.
-pub fn run(device: &Path, baud: u32, elf_path: &Path, timeout: Duration) -> Result<(), String> {
+///
+/// Requested memory dumps are captured only after the program completes
+/// successfully.
+pub fn run(
+    device: &Path,
+    baud: u32,
+    elf_path: &Path,
+    timeout: Duration,
+    dumps: &[MemoryDump],
+) -> Result<(), String> {
     println!("Connecting to {} at {} baud...", device.display(), baud);
 
     let (fifo_reg, fifo_rx) = create_fifo_device();
@@ -62,7 +72,74 @@ pub fn run(device: &Path, baud: u32, elf_path: &Path, timeout: Duration) -> Resu
         .map_err(|e| format!("Failed to boot CPU at 0x{entry:08x}: {e}"))?;
     println!("CPU booted at 0x{entry:08x}");
 
-    wait_for_completion(runtime.as_mut(), &fifo_rx, timeout)
+    wait_for_completion(runtime.as_mut(), &fifo_rx, timeout)?;
+    capture_dumps(runtime.as_mut(), &fifo_rx, dumps)
+}
+
+fn capture_dumps(
+    runtime: &mut dyn DeviceRuntime,
+    fifo_rx: &mpsc::Receiver<String>,
+    dumps: &[MemoryDump],
+) -> Result<(), String> {
+    for dump in dumps {
+        drain_fifo(fifo_rx);
+        match dump {
+            MemoryDump::Buffer(spec) => {
+                println!(
+                    "Dumping {} bytes from 0x{:08x} to {}...",
+                    spec.size,
+                    spec.base_addr,
+                    spec.output_path.display()
+                );
+                let data = runtime
+                    .read_memory_region(spec.base_addr, spec.size, None)
+                    .map_err(|e| {
+                        format!(
+                            "Failed to read buffer dump region at 0x{:08x} (size {}): {e}",
+                            spec.base_addr, spec.size
+                        )
+                    })?;
+                write_buffer_dump(&spec.output_path, &data)?;
+                println!(
+                    "Dumped {} bytes from 0x{:08x} to {}",
+                    data.len(),
+                    spec.base_addr,
+                    spec.output_path.display()
+                );
+            }
+            MemoryDump::Image(spec) => {
+                let size = spec
+                    .span_bytes()
+                    .ok_or_else(|| "Image dump dimensions overflow".to_string())?;
+                println!(
+                    "Dumping {}x{} image from 0x{:08x} (stride {}, {} bytes) to {}...",
+                    spec.width,
+                    spec.height,
+                    spec.base_addr,
+                    spec.stride,
+                    size,
+                    spec.output_path.display()
+                );
+                let data = runtime
+                    .read_memory_region(spec.base_addr, size, None)
+                    .map_err(|e| {
+                        format!(
+                            "Failed to read image dump region at 0x{:08x} (size {}): {e}",
+                            spec.base_addr, size
+                        )
+                    })?;
+                write_image_dump(&spec.output_path, spec, &data)?;
+                println!(
+                    "Dumped {}x{} image from 0x{:08x} to {}",
+                    spec.width,
+                    spec.height,
+                    spec.base_addr,
+                    spec.output_path.display()
+                );
+            }
+        }
+    }
+    Ok(())
 }
 
 fn ensure_cpu_ready_to_boot(
