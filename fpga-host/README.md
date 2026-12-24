@@ -32,6 +32,40 @@ cargo run -p fpga-host -- run \
   --timeout 120
 ```
 
+## Headless memory and image dumps
+
+`fpga-host run` can capture device memory to disk after the program completes
+successfully. Both options are repeatable and values accept decimal or
+`0x`-prefixed hexadecimal:
+
+- `--dump-buffer BASE:SIZE:FILE` — read `SIZE` bytes starting at `BASE` and
+  write them to `FILE` (must end in `.bin`).
+- `--dump-image BASE:WIDTH:HEIGHT:STRIDE:FILE` — read a framebuffer starting at
+  `BASE` with the given pixel width, height, and row stride/pitch in bytes, and
+  write it to `FILE` (must end in `.png`). Pixels are 32-bit little-endian
+  XRGB8888 words as written by the GFX2D framebuffer peripheral.
+
+Dumps are only captured if the program reports `SUCCESS_CODE`; failed or timed
+out runs never write output files.
+
+```bash
+# Dump the 256x224 GFX2D test card framebuffer at 0x10100000 as a PNG
+cargo run -p fpga-host -- run \
+  --device /dev/ttyUSB0 \
+  --baud 3000000 \
+  --elf rust-test-program/target/riscv32imafc-unknown-none-elf/release/test_gfx2d_framebuffer_image \
+  --timeout 120 \
+  --dump-image 0x10100000:256:224:1024:frame.png
+
+# Dump a raw 0x38000-byte buffer from the same region
+cargo run -p fpga-host -- run \
+  --device /dev/ttyUSB0 \
+  --baud 3000000 \
+  --elf rust-test-program/target/riscv32imafc-unknown-none-elf/release/test_gfx2d_framebuffer_image \
+  --timeout 120 \
+  --dump-buffer 0x10100000:0x38000:frame.bin
+```
+
 ## UART integrity benchmark
 
 The FPGA bitstream's compiled baud rate must match `--baud`. The benchmark

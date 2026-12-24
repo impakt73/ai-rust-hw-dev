@@ -90,6 +90,23 @@ cargo run -p fpga-host -- run \
 
 Headless mode connects to the target, loads the ELF, resets the CPU if it is not in boot-wait state, boots the program, and waits for tohost termination or CPU halt. It exits with status 0 only when the program reports `SUCCESS_CODE` (`0x2a`), and exits nonzero on timeout or a non-success exit code.
 
+After a successful run, `--dump-buffer BASE:SIZE:FILE` can save a raw `.bin`
+memory range and `--dump-image BASE:WIDTH:HEIGHT:STRIDE:FILE` can save a
+32-bit little-endian XRGB8888 framebuffer as a `.png` image. For example, to
+extract the GFX2D test card rendered by `test_gfx2d_framebuffer_image`:
+
+```bash
+cargo run -p fpga-host -- run \
+  --device /dev/ttyUSB0 \
+  --baud 3000000 \
+  --elf rust-test-program/target/riscv32imafc-unknown-none-elf/release/test_gfx2d_framebuffer_image \
+  --timeout 120 \
+  --dump-image 0x10100000:256:224:1024:frame.png
+```
+
+See [fpga-host/README.md](../../fpga-host/README.md) for the dump format
+details.
+
 For interactive use, start the TUI and enter `help` to list shell commands (`loadelf`, `boot`, `read`, `write`, `memtest`, `reset`, and others):
 
 ```bash
