@@ -16,7 +16,7 @@ Address Range            | Device              | Type | Description
 0xB0000000 - 0xB0000007  | FIFO                | Rust | Host communication FIFO
 0xC0000000 - 0xC0000013  | DMA                 | Rust | DMA controller
 0x20000000 - 0x20000027  | System Controller   | RTL  | CPU control, LED output, elapsed time, CPU debug state
-0x30000000 - 0x300063FF  | GFX2D Peripheral    | RTL  | Scroll registers and CPU-visible tile/font/palette RAMs
+0x30000000 - 0x300063FF  | GFX2D Peripheral    | RTL  | Display or framebuffer variant registers and tile/font/palette RAMs
 0x40000000 - 0x4000001F  | Interrupt Controller| RTL  | Machine-mode external interrupt controller (PLIC-lite)
 0x50000000 - 0x5000000F  | Gamepad Peripheral  | RTL  | Live gamepad button state register
 0x60000000 - 0x6000001F  | Audiosys Peripheral | RTL  | Pocket audio tone generator control registers
@@ -205,9 +205,65 @@ the renderer.
   completes.
 - **Constants:** `GFX2D_BASE`, `GFX2D_SIZE`, `GFX2D_SCROLL_X_OFFSET`, `GFX2D_SCROLL_Y_OFFSET`,
   `GFX2D_CONTROL_OFFSET`, `GFX2D_CONTROL_ENABLE`, `gfx2d_control_addr()`,
-  `GFX2D_FRAME_INDEX_OFFSET`, `GFX2D_BUS_MASTER_ADDR_OFFSET`, `gfx2d_bus_master_addr()`,
-  `GFX2D_CHAR_MAP_OFFSET`, `GFX2D_CHAR_MAP_SIZE`, `GFX2D_FONT_OFFSET`, `GFX2D_FONT_SIZE`,
-  `GFX2D_PALETTE_OFFSET`, `GFX2D_PALETTE_SIZE`
+  `GFX2D_FRAME_INDEX_OFFSET`, `gfx2d_frame_index_addr()`, `GFX2D_BUS_MASTER_ADDR_OFFSET`,
+  `gfx2d_bus_master_addr()`, `GFX2D_CHAR_MAP_OFFSET`, `GFX2D_CHAR_MAP_SIZE`,
+  `GFX2D_FONT_OFFSET`, `GFX2D_FONT_SIZE`, `GFX2D_PALETTE_OFFSET`, `GFX2D_PALETTE_SIZE`
+
+#### GFX2D Framebuffer Variant (0x30000000, iCE Pi Zero)
+
+The iCE Pi Zero target elaborates `gfx2d_framebuffer_peripheral` instead of the
+display wrapper (selected at elaboration time through `GFX2D_FRAMEBUFFER_VARIANT`;
+there is no runtime mode switching). It reuses `gfx2d_core` and the two-slot
+`video_line_buffer` ping-pong ownership protocol, but has no video timing or
+video outputs. Instead, a one-shot whole-frame renderer writes the active frame
+into SDRAM through the existing GFX2D bus-master port.
+
+| Offset | Register/Region | Access | Description |
+|--------|-----------------|--------|-------------|
+| 0x0000 | SCROLL_X | RW | Horizontal scroll value, word access only |
+| 0x0004 | SCROLL_Y | RW | Vertical scroll value, word access only |
+| 0x0008 | FRAME_START | WO | Write bit 0 = 1 while idle starts a one-shot frame; reads return 0 |
+| 0x000C | FRAME_INDEX | RO | Completed frame count; resets to 0 and increments when the final line write completes |
+| 0x0010 | FRAMEBUFFER_BASE | RW | 32-bit byte address of framebuffer origin; must be 4-byte aligned at trigger time |
+| 0x0014 | FRAMEBUFFER_STRIDE | RW | 32-bit byte stride between rows; must be 4-byte aligned and >= `ACTIVE_WIDTH * 4` at trigger time |
+| 0x0018 | STATUS | RO | Bit 0 BUSY, bit 1 DONE (last frame completed), bit 2 ERROR (sticky until next valid start) |
+| 0x1000-0x13FF | CHAR_MAP RAM | WO | 8-bit tile IDs, byte access only |
+| 0x2000-0x5FFF | FONT RAM | WO | 8-bit per-pixel palette indices, byte access only |
+| 0x6000-0x63FF | PALETTE RAM | WO | 24-bit RGB entries in 32-bit words, word access only |
+
+- **Access sizes:** Register accesses (`SCROLL_X/Y`, `FRAME_START`, `FRAME_INDEX`,
+  `FRAMEBUFFER_BASE/STRIDE`, `STATUS`) and `PALETTE RAM` accept aligned word accesses only;
+  `CHAR_MAP RAM` and `FONT RAM` accept byte accesses only. Unsupported sizes/alignments are
+  acknowledged and dropped. RAM windows are write-only and reads return zero; palette writes
+  ignore `wdata[31:24]`.
+- **Trigger and status semantics:** A valid `FRAME_START` write (bit 0 = 1) while not BUSY
+  latches `SCROLL_X`, `SCROLL_Y`, `FRAMEBUFFER_BASE`, and `FRAMEBUFFER_STRIDE`, clears
+  `DONE`/`ERROR`, sets `BUSY`, and starts rendering one frame. Writes to `FRAME_START` while
+  BUSY are ignored, as are writes with bit 0 = 0. If the latched configuration has an
+  unaligned base/stride or `stride < ACTIVE_WIDTH * 4`, the trigger does not start a frame;
+  `BUSY` stays low and sticky `ERROR` is set. Writes to base/stride/scroll registers while
+  BUSY update the registers for the next frame without changing the in-flight frame snapshot.
+- **Frame writer:** The sys-clk scheduler requests lines `0..ACTIVE_HEIGHT-1` in order through
+  the line buffer's request interface, alternating the two slots. As each line commits, the
+  sys-clk writer drains pixels from the line buffer, converts each 24-bit RGB pixel to
+  32-bit XRGB8888 `{8'h00, rgb[23:0]}`, and writes it as an aligned 32-bit word to
+  `base + line_y * stride + x * 4` (row-major byte addressing), then releases the slot.
+  The scheduler requests upcoming lines as slots permit so rendering and SDRAM writes
+  overlap; backpressure on `master_mem_a_ready`/response stalls the writer and the renderer
+  waits on `slot_writable` between lines. `DONE` is set and `FRAME_INDEX` increments after
+  the final pixel of the final line is written and completion crosses back to the MMIO domain.
+  Internal writer/line-buffer error signals (`wr_overflow`/`rd_underrun`) also set `ERROR`.
+- **Clocks/reset:** MMIO register storage, responses, `gfx2d_core`, and the line-buffer write
+  side run on `render_clk`; the line scheduler, line-buffer read side, config/completion CDC,
+  and bus-master writer run on `sys_clk`. The domains may be tied or asynchronous with safe
+  CDC. Each domain uses its own synchronous active-high reset synchronized from the common
+  `rst` input. On the iCE Pi Zero, both domains run from the 50 MHz board clock.
+- **Constants:** `GFX2D_FRAMEBUFFER_START_OFFSET`, `GFX2D_FRAMEBUFFER_BASE_OFFSET`,
+  `GFX2D_FRAMEBUFFER_STRIDE_OFFSET`, `GFX2D_FRAMEBUFFER_STATUS_OFFSET`,
+  `GFX2D_FRAMEBUFFER_START_TRIGGER`, `GFX2D_FRAMEBUFFER_STATUS_BUSY`,
+  `GFX2D_FRAMEBUFFER_STATUS_DONE`, `GFX2D_FRAMEBUFFER_STATUS_ERROR`,
+  `gfx2d_framebuffer_start_addr()`, `gfx2d_framebuffer_base_addr()`,
+  `gfx2d_framebuffer_stride_addr()`, `gfx2d_framebuffer_status_addr()`
 
 ### Gamepad Peripheral (0x50000000)
 

@@ -220,6 +220,12 @@ pub struct SramPeripheralTestWrapper;
 pub struct Gfx2dPeripheralTestWrapper;
 
 #[verilog(
+    src = "../rtl/common/wrappers/gfx2d_framebuffer_peripheral_test_wrapper.sv",
+    name = "gfx2d_framebuffer_peripheral_test_wrapper"
+)]
+pub struct Gfx2dFramebufferPeripheralTestWrapper;
+
+#[verilog(
     src = "../rtl/common/wrappers/audiosys_peripheral_test_wrapper.sv",
     name = "audiosys_peripheral_test_wrapper"
 )]
@@ -467,7 +473,8 @@ pub fn create_cpu_runtime() -> Result<VerilatorRuntime, Box<dyn std::error::Erro
         "io/sys_led_controller.sv",           // System LED controller
         "peripherals/audiosys_peripheral.sv", // Audio MMIO peripheral
         "peripherals/gfx2d_core.sv",          // GFX2D render core
-        "peripherals/gfx2d_peripheral.sv",    // GFX2D peripheral
+        "peripherals/gfx2d_peripheral.sv",    // GFX2D display peripheral
+        "peripherals/gfx2d_framebuffer_peripheral.sv", // GFX2D framebuffer peripheral
         "peripherals/sram_peripheral.sv",     // SRAM peripheral
         "memory/sram.sv",                     // SRAM module used by SRAM peripheral
         "peripherals/system_controller_peripheral.sv", // System controller peripheral
@@ -716,6 +723,21 @@ pub fn create_gfx2d_peripheral_runtime() -> Result<VerilatorRuntime, Box<dyn std
         "peripherals/gfx2d_core.sv",
         "peripherals/gfx2d_peripheral.sv",
         "wrappers/gfx2d_peripheral_test_wrapper.sv",
+    ])
+}
+
+pub fn create_gfx2d_framebuffer_peripheral_runtime(
+) -> Result<VerilatorRuntime, Box<dyn std::error::Error>> {
+    create_runtime(&[
+        "primitives/ff_sync.sv",
+        "primitives/cdc_handshake.sv",
+        "primitives/bus_cdc_bridge.sv",
+        "memory/sync_dpram.sv",
+        "primitives/tile_lookup_pipe.sv",
+        "primitives/video_line_buffer.sv",
+        "peripherals/gfx2d_core.sv",
+        "peripherals/gfx2d_framebuffer_peripheral.sv",
+        "wrappers/gfx2d_framebuffer_peripheral_test_wrapper.sv",
     ])
 }
 
