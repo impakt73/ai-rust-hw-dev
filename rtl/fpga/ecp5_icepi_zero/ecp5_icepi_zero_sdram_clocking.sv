@@ -1,26 +1,30 @@
 `default_nettype none
 
-// iCE Pi Zero SDRAM clocking for the validated 100 MHz PLL configuration:
-//  - out0: 100 MHz 0 deg controller clock
+// iCE Pi Zero clocking for the validated 100 MHz PLL configuration:
+//  - out0: 100 MHz 0 deg shared system/SDRAM controller clock
 //  - out1: 100 MHz 225 deg forwarded through ODDRX1F (D0=1, D1=0)
 //  - out2: 100 MHz 270 deg DQ sample clock
-// The board reset directly resets the PLL so lock-loss/restart behaves cleanly.
-// reset_clean is asserted while the board reset is active or the synchronized
-// PLL lock is low, and soft_rst (the board-level core reset) is ORed into the
+// The CPU, peripherals, host link, and SDRAM controller all run from the single
+// 100 MHz out0 clock domain. The board 50 MHz `clk` input stays the reference
+// for the PLL, board reset conditioning, and debounce logic. The board reset
+// directly resets the PLL so lock-loss/restart behaves cleanly. reset_clean is
+// asserted while the board reset is active or the synchronized PLL lock is
+// low, and soft_rst (the board-level core reset) is ORed into the
 // controller/ODDR reset path.
 module ecp5_icepi_zero_sdram_clocking (
     input  wire logic        clk,
     input  wire logic        rst_board,
     input  wire logic        soft_rst,
-    output logic             ctrl_clk,
+    output logic             sys_clk,
     output logic             sample_clk,
     output logic             sdram_clk,
     output logic             ctrl_rst,
     output logic             reset_clean
 );
 
-    // Register the combined reset request locally in the sys_clk domain to keep
-    // the distributed reset sources off the SDRAM clock-domain reset timing path.
+    // Register the combined reset request locally in the board clock domain to
+    // keep the distributed reset sources off the SDRAM clock-domain reset timing
+    // path.
     logic combined_rst;
     always_ff @(posedge clk) begin
         combined_rst <= reset_clean | soft_rst;
@@ -65,7 +69,7 @@ module ecp5_icepi_zero_sdram_clocking (
         .locked(pll_locked)
     );
 
-    assign ctrl_clk = pll_clk_o[0];
+    assign sys_clk = pll_clk_o[0];
     assign sample_clk = pll_clk_o[2];
     assign reset_clean = rst_board | ~pll_locked_board_sync;
 
@@ -74,7 +78,7 @@ module ecp5_icepi_zero_sdram_clocking (
         .WIDTH(1),
         .RESET_VALUE(1'b1)
     ) ctrl_rst_sync_inst (
-        .clk(ctrl_clk),
+        .clk(sys_clk),
         .rst(combined_rst),
         .din(1'b0),
         .dout(ctrl_rst_sync)
