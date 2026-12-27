@@ -75,6 +75,7 @@ module sdram_peripheral #(
     logic        read_second_word_pending_reg;
     logic [31:0] read_word0_reg;
     logic [31:0] read_word1_reg;
+    logic        word_busy_reg;
 
     logic [31:0] write_word0_reg;
     logic [31:0] write_word1_reg;
@@ -295,12 +296,16 @@ module sdram_peripheral #(
             response_pending <= 1'b0;
             word_rd <= 1'b0;
             word_wr <= 1'b0;
+            word_busy_reg <= 1'b1;
             read_second_word_pending_reg <= 1'b0;
             write_second_word_pending_reg <= 1'b0;
             active_write_word_is_second_reg <= 1'b0;
         end else begin
             word_rd <= 1'b0;
             word_wr <= 1'b0;
+            // Register the controller busy status locally so the long
+            // controller-to-peripheral route is isolated from the state decode.
+            word_busy_reg <= word_busy;
 
             if (periph_mem_d_handshake) begin
                 response_pending <= 1'b0;
@@ -344,7 +349,7 @@ module sdram_peripheral #(
                 end
 
                 S_READ_CMD: begin
-                    if (!word_busy) begin
+                    if (!word_busy_reg) begin
                         word_rd <= 1'b1;
                         word_addr <= active_read_word_addr;
                         state <= S_READ_WAIT_BUSY;
@@ -352,13 +357,13 @@ module sdram_peripheral #(
                 end
 
                 S_READ_WAIT_BUSY: begin
-                    if (word_busy) begin
+                    if (word_busy_reg) begin
                         state <= S_READ_WAIT_DONE;
                     end
                 end
 
                 S_READ_WAIT_DONE: begin
-                    if (!word_busy) begin
+                    if (!word_busy_reg) begin
                         if (!read_second_word_pending_reg) begin
                             read_word0_reg <= word_q;
                             if (req_split_reg) begin
@@ -390,7 +395,7 @@ module sdram_peripheral #(
                 end
 
                 S_WRITE_CMD: begin
-                    if (!word_busy) begin
+                    if (!word_busy_reg) begin
                         word_wr <= 1'b1;
                         word_addr <= active_write_word_addr;
                         word_data <= active_write_word_data;
@@ -399,13 +404,13 @@ module sdram_peripheral #(
                 end
 
                 S_WRITE_WAIT_BUSY: begin
-                    if (word_busy) begin
+                    if (word_busy_reg) begin
                         state <= S_WRITE_WAIT_DONE;
                     end
                 end
 
                 S_WRITE_WAIT_DONE: begin
-                    if (!word_busy) begin
+                    if (!word_busy_reg) begin
                         if (!active_write_word_is_second_reg && write_second_word_pending_reg) begin
                             active_write_word_is_second_reg <= 1'b1;
                             state <= S_WRITE_CMD;
