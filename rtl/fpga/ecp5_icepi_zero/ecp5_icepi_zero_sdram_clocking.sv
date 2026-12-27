@@ -19,8 +19,12 @@ module ecp5_icepi_zero_sdram_clocking (
     output logic             reset_clean
 );
 
+    // Register the combined reset request locally in the sys_clk domain to keep
+    // the distributed reset sources off the SDRAM clock-domain reset timing path.
     logic combined_rst;
-    assign combined_rst = reset_clean | soft_rst;
+    always_ff @(posedge clk) begin
+        combined_rst <= reset_clean | soft_rst;
+    end
 
     logic [3:0] pll_clk_o;
     logic       pll_locked;
