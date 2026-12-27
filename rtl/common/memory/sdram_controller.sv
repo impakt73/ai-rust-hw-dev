@@ -38,29 +38,32 @@ module sdram_controller #(
     output logic             word_busy
 );
 
-    typedef enum logic [4:0] {
-        ST_RESET,
-        ST_INIT_WAIT,
-        ST_INIT_CKE,
-        ST_INIT_PRECHARGE_WAIT,
-        ST_INIT_REFRESH,
-        ST_INIT_REFRESH_WAIT,
-        ST_INIT_MR,
-        ST_INIT_MR_WAIT,
-        ST_INIT_EMR,
-        ST_INIT_EMR_WAIT,
-        ST_IDLE,
-        ST_REFRESH,
-        ST_REFRESH_WAIT,
-        ST_ACTIVATE,
-        ST_ACTIVATE_WAIT,
-        ST_READ_CMD_0,
-        ST_READ_CMD_1,
-        ST_READ_WAIT,
-        ST_READ_RECOVERY,
-        ST_WRITE_CMD_0,
-        ST_WRITE_CMD_1,
-        ST_WRITE_RECOVERY
+    // Bit 5 is set only in ST_WRITE_CMD_0/1 so the DQ output enable can be
+    // derived directly from the state register without a decode LUT. Bit 0
+    // selects the upper/lower write halfword for those two states.
+    typedef enum logic [5:0] {
+        ST_RESET               = 6'd0,
+        ST_INIT_WAIT           = 6'd1,
+        ST_INIT_CKE            = 6'd2,
+        ST_INIT_PRECHARGE_WAIT = 6'd3,
+        ST_INIT_REFRESH        = 6'd4,
+        ST_INIT_REFRESH_WAIT   = 6'd5,
+        ST_INIT_MR             = 6'd6,
+        ST_INIT_MR_WAIT        = 6'd7,
+        ST_INIT_EMR            = 6'd8,
+        ST_INIT_EMR_WAIT       = 6'd9,
+        ST_IDLE                = 6'd10,
+        ST_REFRESH             = 6'd11,
+        ST_REFRESH_WAIT        = 6'd12,
+        ST_ACTIVATE            = 6'd13,
+        ST_ACTIVATE_WAIT       = 6'd14,
+        ST_READ_CMD_0          = 6'd15,
+        ST_READ_CMD_1          = 6'd16,
+        ST_READ_WAIT           = 6'd17,
+        ST_READ_RECOVERY       = 6'd18,
+        ST_WRITE_RECOVERY      = 6'd19,
+        ST_WRITE_CMD_0         = 6'd32,
+        ST_WRITE_CMD_1         = 6'd33
     } state_t;
 
     localparam logic [2:0] CMD_NOP     = 3'b111;
@@ -227,8 +230,8 @@ module sdram_controller #(
     logic [1:0]  phy_ba_reg;
     logic [12:0] phy_a_reg;
     logic [1:0]  phy_dqm_reg;
-    logic        phy_dq_oe_reg;
-    logic [15:0] phy_dq_out_reg;
+    logic        phy_dq_oe_next;
+    logic [15:0] phy_dq_out_next;
     logic [15:0] phy_dq_captured;
     logic [15:0] phy_dq_sync;
 
@@ -237,7 +240,33 @@ module sdram_controller #(
     assign phy_ba = phy_ba_reg;
     assign phy_a = phy_a_reg;
     assign phy_dqm = phy_dqm_reg;
-    assign phy_dq = phy_dq_oe_reg ? phy_dq_out_reg : 16'hZZZZ;
+
+    // Keep the write-data and output-enable registers per DQ lane so synthesis
+    // and place-and-route can locate each lane's registers near its own pad.
+    // The state encoding makes state[5] the write-command window and state[0]
+    // the upper/lower halfword select, avoiding a shared decode LUT on these
+    // wide-fanout I/O registers.
+    assign phy_dq_oe_next = !rst && state[5];
+    assign phy_dq_out_next = state[0] ? req_word_data[15:0] : req_word_data[31:16];
+
+    generate
+        for (genvar dq_idx = 0; dq_idx < 16; dq_idx++) begin : gen_phy_dq
+            logic dq_oe_reg;
+            logic dq_out_reg;
+
+            (* keep = 1 *)
+            always_ff @(posedge controller_clk) begin
+                dq_oe_reg <= phy_dq_oe_next;
+            end
+
+            (* keep = 1, syn_useioff = 1 *)
+            always_ff @(posedge controller_clk) begin
+                dq_out_reg <= phy_dq_out_next[dq_idx];
+            end
+
+            assign phy_dq[dq_idx] = dq_oe_reg ? dq_out_reg : 1'bz;
+        end
+    endgenerate
 
     function automatic logic [12:0] build_col_phy_a(
         input logic [COL_HALFWORD_BITS-1:0] col,
@@ -285,14 +314,11 @@ module sdram_controller #(
             phy_ba_reg <= 2'b00;
             phy_a_reg <= 13'h0000;
             phy_dqm_reg <= INIT_DQM_HIGH ? 2'b11 : 2'b00;
-            phy_dq_oe_reg <= 1'b0;
-            phy_dq_out_reg <= 16'h0000;
             word_q <= 32'h0000_0000;
             word_busy <= 1'b1;
         end else begin
             phy_dq_sync <= phy_dq_captured;
             phy_cmd_reg <= CMD_NOP;
-            phy_dq_oe_reg <= 1'b0;
             phy_dqm_reg <= 2'b00;
 
             read_capture_valid_pipe <= {
@@ -539,8 +565,6 @@ module sdram_controller #(
                     phy_cmd_reg <= CMD_WRITE;
                     phy_ba_reg <= 2'(req_bank);
                     phy_a_reg <= build_col_phy_a(req_col_halfword, 1'b0);
-                    phy_dq_oe_reg <= 1'b1;
-                    phy_dq_out_reg <= req_word_data[31:16];
                     state <= ST_WRITE_CMD_1;
                 end
 
@@ -549,8 +573,6 @@ module sdram_controller #(
                     phy_cmd_reg <= CMD_WRITE;
                     phy_ba_reg <= 2'(req_bank);
                     phy_a_reg <= build_col_phy_a(req_col_halfword_next, AUTO_PRECHARGE_LAST);
-                    phy_dq_oe_reg <= 1'b1;
-                    phy_dq_out_reg <= req_word_data[15:0];
                     wait_counter <= TIMER_WIDTH'(WRITE_RECOVERY_CYCLES - 1);
                     state <= ST_WRITE_RECOVERY;
                 end
