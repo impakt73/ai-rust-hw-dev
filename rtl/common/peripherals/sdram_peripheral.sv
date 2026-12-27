@@ -205,7 +205,9 @@ module sdram_peripheral #(
         req_addr_reg[WORD_ADDR_WIDTH+1:2] - BASE_ADDR[WORD_ADDR_WIDTH+1:2];
 
     assign req_offset = req_addr_reg[1:0];
-    assign req_read_concat = {read_word1_reg, read_word0_reg};
+    // Only include the upper word for split accesses; this keeps read_word1_reg
+    // off any constant-clear/LSR path while still presenting zero when unused.
+    assign req_read_concat = {req_split_reg ? read_word1_reg : 32'h0000_0000, read_word0_reg};
     assign req_extracted_rdata = extract_access_data(req_read_concat, req_size_reg, req_offset);
     assign req_merged_write_concat =
         merge_access_data(req_read_concat, req_wdata_reg, req_size_reg, req_offset);
@@ -370,7 +372,6 @@ module sdram_peripheral #(
                                 read_second_word_pending_reg <= 1'b1;
                                 state <= S_READ_CMD;
                             end else begin
-                                read_word1_reg <= 32'h0000_0000;
                                 state <= S_READ_PROCESS;
                             end
                         end else begin
