@@ -452,6 +452,7 @@ pub fn create_cpu_runtime() -> Result<VerilatorRuntime, Box<dyn std::error::Erro
         "primitives/ff_sync.sv",
         "primitives/cdc_handshake.sv",
         "primitives/bus_cdc_bridge.sv",
+        "primitives/skid_buffer.sv",
         "primitives/video_sync.sv",
         "primitives/tile_lookup_pipe.sv",
         "primitives/video_line_buffer.sv",
@@ -686,6 +687,7 @@ pub fn create_bus_cdc_bridge_runtime() -> Result<VerilatorRuntime, Box<dyn std::
         "primitives/ff_sync.sv",
         "primitives/cdc_handshake.sv",
         "primitives/bus_cdc_bridge.sv",
+        "primitives/skid_buffer.sv",
         "wrappers/bus_cdc_bridge_test_wrapper.sv",
     ])
 }
@@ -716,6 +718,7 @@ pub fn create_gfx2d_peripheral_runtime() -> Result<VerilatorRuntime, Box<dyn std
         "primitives/ff_sync.sv",
         "primitives/cdc_handshake.sv",
         "primitives/bus_cdc_bridge.sv",
+        "primitives/skid_buffer.sv",
         "memory/sync_dpram.sv",
         "primitives/video_sync.sv",
         "primitives/tile_lookup_pipe.sv",
@@ -732,6 +735,7 @@ pub fn create_gfx2d_framebuffer_peripheral_runtime(
         "primitives/ff_sync.sv",
         "primitives/cdc_handshake.sv",
         "primitives/bus_cdc_bridge.sv",
+        "primitives/skid_buffer.sv",
         "memory/sync_dpram.sv",
         "primitives/tile_lookup_pipe.sv",
         "primitives/video_line_buffer.sv",
@@ -747,6 +751,7 @@ pub fn create_audiosys_peripheral_runtime() -> Result<VerilatorRuntime, Box<dyn 
         "primitives/ff_sync.sv",
         "primitives/cdc_handshake.sv",
         "primitives/bus_cdc_bridge.sv",
+        "primitives/skid_buffer.sv",
         "memory/sync_dpram.sv",
         "memory/sync_sprom.sv",
         "primitives/sync_fifo.sv",
@@ -779,6 +784,7 @@ pub fn create_sdram_peripheral_runtime() -> Result<VerilatorRuntime, Box<dyn std
         "primitives/ff_sync.sv",
         "primitives/cdc_handshake.sv",
         "primitives/bus_cdc_bridge.sv",
+        "primitives/skid_buffer.sv",
         "peripherals/sdram_peripheral.sv",
         "wrappers/sdram_peripheral_test_wrapper.sv",
     ])

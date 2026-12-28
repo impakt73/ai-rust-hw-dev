@@ -186,6 +186,118 @@ fn test_bus_cdc_bridge_transfers_response_channel_and_holds_backpressure() {
 }
 
 #[test]
+fn test_bus_cdc_bridge_request_skid_buffer_drains_without_bubble() {
+    let runtime = create_bus_cdc_bridge_runtime().expect("Failed to create bus_cdc_bridge runtime");
+    let mut dut = testbench::create_testbench_model::<BusCdcBridgeTestWrapper>(&runtime)
+        .expect("Failed to create bus_cdc_bridge model");
+
+    reset(&mut dut);
+
+    // First request is accepted into the peripheral skid buffer but held by
+    // downstream backpressure.
+    dut.sys_mem_a_addr = 0x1000_0000;
+    dut.sys_mem_a_wdata = 0x1111_1111;
+    dut.sys_mem_a_we = 1;
+    dut.sys_mem_a_size = 0b10;
+    dut.sys_mem_a_valid = 1;
+    tick(&mut dut, true, true);
+    dut.sys_mem_a_valid = 0;
+    dut.eval();
+
+    wait_for_periph_request(&mut dut, 10);
+    assert_eq!(dut.periph_mem_a_addr, 0x1000_0000);
+
+    for _ in 0..20 {
+        if dut.sys_mem_a_ready != 0 {
+            break;
+        }
+        tick(&mut dut, true, true);
+    }
+    assert_eq!(dut.sys_mem_a_ready, 1);
+
+    // Second request should occupy the skid entry while the first is held.
+    dut.sys_mem_a_addr = 0x2000_0000;
+    dut.sys_mem_a_wdata = 0x2222_2222;
+    dut.sys_mem_a_valid = 1;
+    tick(&mut dut, true, true);
+    dut.sys_mem_a_valid = 0;
+    dut.eval();
+
+    for _ in 0..20 {
+        tick(&mut dut, true, true);
+    }
+    assert_eq!(dut.periph_mem_a_valid, 1);
+    assert_eq!(dut.periph_mem_a_addr, 0x1000_0000);
+
+    // Drain the first request and verify the second appears on the next cycle
+    // without a valid bubble.
+    dut.periph_mem_a_ready = 1;
+    tick(&mut dut, false, true);
+    dut.eval();
+    assert_eq!(dut.periph_mem_a_valid, 1);
+    assert_eq!(dut.periph_mem_a_addr, 0x2000_0000);
+
+    tick(&mut dut, false, true);
+    dut.periph_mem_a_ready = 0;
+    dut.eval();
+    assert_eq!(dut.periph_mem_a_valid, 0);
+}
+
+#[test]
+fn test_bus_cdc_bridge_response_skid_buffer_drains_without_bubble() {
+    let runtime = create_bus_cdc_bridge_runtime().expect("Failed to create bus_cdc_bridge runtime");
+    let mut dut = testbench::create_testbench_model::<BusCdcBridgeTestWrapper>(&runtime)
+        .expect("Failed to create bus_cdc_bridge model");
+
+    reset(&mut dut);
+
+    // First response is accepted into the system skid buffer but held by
+    // upstream backpressure.
+    dut.periph_mem_d_rdata = 0x1111_1111;
+    dut.periph_mem_d_valid = 1;
+    tick(&mut dut, true, true);
+    dut.periph_mem_d_valid = 0;
+    dut.eval();
+
+    wait_for_sys_response(&mut dut, 10);
+    assert_eq!(dut.sys_mem_d_rdata, 0x1111_1111);
+
+    for _ in 0..20 {
+        if dut.periph_mem_d_ready != 0 {
+            break;
+        }
+        tick(&mut dut, true, true);
+    }
+    assert_eq!(dut.periph_mem_d_ready, 1);
+
+    // Second response should occupy the skid entry while the first is held.
+    dut.periph_mem_d_rdata = 0x2222_2222;
+    dut.periph_mem_d_valid = 1;
+    tick(&mut dut, true, true);
+    dut.periph_mem_d_valid = 0;
+    dut.eval();
+
+    for _ in 0..20 {
+        tick(&mut dut, true, true);
+    }
+    assert_eq!(dut.sys_mem_d_valid, 1);
+    assert_eq!(dut.sys_mem_d_rdata, 0x1111_1111);
+
+    // Drain the first response and verify the second appears on the next cycle
+    // without a valid bubble.
+    dut.sys_mem_d_ready = 1;
+    tick(&mut dut, true, false);
+    dut.eval();
+    assert_eq!(dut.sys_mem_d_valid, 1);
+    assert_eq!(dut.sys_mem_d_rdata, 0x2222_2222);
+
+    tick(&mut dut, true, false);
+    dut.sys_mem_d_ready = 0;
+    dut.eval();
+    assert_eq!(dut.sys_mem_d_valid, 0);
+}
+
+#[test]
 fn test_bus_cdc_bridge_supports_end_to_end_request_and_response() {
     let runtime = create_bus_cdc_bridge_runtime().expect("Failed to create bus_cdc_bridge runtime");
     let mut dut = testbench::create_testbench_model::<BusCdcBridgeTestWrapper>(&runtime)
