@@ -16,7 +16,7 @@ Address Range            | Device              | Type | Description
 0xB0000000 - 0xB0000007  | FIFO                | Rust | Host communication FIFO
 0xC0000000 - 0xC0000013  | DMA                 | Rust | DMA controller
 0x20000000 - 0x20000027  | System Controller   | RTL  | CPU control, LED output, elapsed time, CPU debug state
-0x30000000 - 0x300063FF  | GFX2D Peripheral    | RTL  | Display or framebuffer variant registers and tile/font/palette RAMs
+0x30000000 - 0x30007FFF  | GFX2D Peripheral    | RTL  | Display or framebuffer variant registers and tile/font/palette RAMs
 0x40000000 - 0x4000001F  | Interrupt Controller| RTL  | Machine-mode external interrupt controller (PLIC-lite)
 0x50000000 - 0x5000000F  | Gamepad Peripheral  | RTL  | Live gamepad button state register
 0x60000000 - 0x6000001F  | Audiosys Peripheral | RTL  | Pocket audio tone generator control registers
@@ -127,11 +127,13 @@ the renderer.
 | 0x0008 | CONTROL         | RW     | Bit 0 enables video output; bits [31:1] are reserved. Reset = 0, so video starts disabled until enabled by software |
 | 0x000C | FRAME_INDEX     | RO     | Frame index: resets to 0 and increments on each `frame_start` pulse |
 | 0x0010 | BUS_MASTER_ADDR | RW     | Non-zero value triggers a one-time 32-bit bus master read-modify-write: reads the word at that address, bitwise-inverts it, and writes it back in place; reads back the pending address and clears to 0 after completion |
-| 0x1000-0x13FF | CHAR_MAP RAM | WO | 8-bit tile IDs, byte access only |
-| 0x2000-0x5FFF | FONT RAM | WO | 8-bit per-pixel palette indices, byte access only |
-| 0x6000-0x63FF | PALETTE RAM | WO | 24-bit RGB entries in 32-bit words, word access only |
+| 0x1000-0x13FF | CHAR_MAP RAM | WO | 8-bit tile IDs, byte access only (aliases in the 0x1000-0x1FFF block) |
+| 0x2000-0x23FF | PALETTE RAM | WO | 24-bit RGB entries in 32-bit words, word access only (aliases in the 0x2000-0x2FFF block) |
+| 0x4000-0x7FFF | FONT RAM | WO | 8-bit per-pixel palette indices, byte access only |
 
-- **Size:** 25 KiB (`0x30000000 – 0x300063FF`) in the default 32x32-tile configuration.
+- **Size:** 32 KiB window (`0x30000000 – 0x30007FFF`) in the default 32x32-tile configuration.
+- **Decode:** Regions are selected by `offset[15:12]`; registers alias every 32 bytes, CHAR_MAP and
+  PALETTE alias within their 4 KiB decode blocks, and FONT occupies the full 16 KiB block.
 - **Access sizes:** `SCROLL_X`, `SCROLL_Y`, `CONTROL`, `FRAME_INDEX`, and `PALETTE RAM` accept aligned
   word accesses only;
   `CHAR_MAP RAM` and `FONT RAM` accept byte accesses only. Unsupported sizes are acknowledged
@@ -227,9 +229,9 @@ into SDRAM through the existing GFX2D bus-master port.
 | 0x0010 | FRAMEBUFFER_BASE | RW | 32-bit byte address of framebuffer origin; must be 4-byte aligned at trigger time |
 | 0x0014 | FRAMEBUFFER_STRIDE | RW | 32-bit byte stride between rows; must be 4-byte aligned and >= `ACTIVE_WIDTH * 4` at trigger time |
 | 0x0018 | STATUS | RO | Bit 0 BUSY, bit 1 DONE (last frame completed), bit 2 ERROR (sticky until next valid start) |
-| 0x1000-0x13FF | CHAR_MAP RAM | WO | 8-bit tile IDs, byte access only |
-| 0x2000-0x5FFF | FONT RAM | WO | 8-bit per-pixel palette indices, byte access only |
-| 0x6000-0x63FF | PALETTE RAM | WO | 24-bit RGB entries in 32-bit words, word access only |
+| 0x1000-0x13FF | CHAR_MAP RAM | WO | 8-bit tile IDs, byte access only (aliases in the 0x1000-0x1FFF block) |
+| 0x2000-0x23FF | PALETTE RAM | WO | 24-bit RGB entries in 32-bit words, word access only (aliases in the 0x2000-0x2FFF block) |
+| 0x4000-0x7FFF | FONT RAM | WO | 8-bit per-pixel palette indices, byte access only |
 
 - **Access sizes:** Register accesses (`SCROLL_X/Y`, `FRAME_START`, `FRAME_INDEX`,
   `FRAMEBUFFER_BASE/STRIDE`, `STATUS`) and `PALETTE RAM` accept aligned word accesses only;

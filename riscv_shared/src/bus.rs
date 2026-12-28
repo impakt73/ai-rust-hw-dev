@@ -49,7 +49,7 @@ pub const ICEPI_ZERO_SDRAM_END: u32 = ICEPI_ZERO_SDRAM_BASE + ICEPI_ZERO_SDRAM_S
 
 /// GFX2D Peripheral (RTL, default geometry)
 pub const GFX2D_BASE: u32 = 0x3000_0000;
-pub const GFX2D_SIZE: u32 = 0x0000_6400;
+pub const GFX2D_SIZE: u32 = 0x0000_8000;
 pub const GFX2D_SCROLL_X_OFFSET: u32 = 0x0000;
 pub const GFX2D_SCROLL_Y_OFFSET: u32 = 0x0004;
 pub const GFX2D_CONTROL_OFFSET: u32 = 0x0008;
@@ -57,9 +57,9 @@ pub const GFX2D_FRAME_INDEX_OFFSET: u32 = 0x000C;
 pub const GFX2D_BUS_MASTER_ADDR_OFFSET: u32 = 0x0010;
 pub const GFX2D_CHAR_MAP_OFFSET: u32 = 0x1000;
 pub const GFX2D_CHAR_MAP_SIZE: u32 = 0x0400;
-pub const GFX2D_FONT_OFFSET: u32 = 0x2000;
+pub const GFX2D_FONT_OFFSET: u32 = 0x4000;
 pub const GFX2D_FONT_SIZE: u32 = 0x4000;
-pub const GFX2D_PALETTE_OFFSET: u32 = 0x6000;
+pub const GFX2D_PALETTE_OFFSET: u32 = 0x2000;
 pub const GFX2D_PALETTE_SIZE: u32 = 0x0400;
 
 /// GFX2D CONTROL register bit masks

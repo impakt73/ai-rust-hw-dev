@@ -80,15 +80,19 @@ module gfx2d_peripheral #(
     // -------------------------------------------------------------------------
     // Parameters / constants / localparams
     // -------------------------------------------------------------------------
-    localparam logic [15:0] REG_SCROLL_X = 16'h0000;
-    localparam logic [15:0] REG_SCROLL_Y = 16'h0004;
-    localparam logic [15:0] REG_CONTROL = 16'h0008;
-    localparam logic [15:0] REG_FRAME_INDEX = 16'h000C;
-    localparam logic [15:0] REG_BUS_MASTER_ADDR = 16'h0010;
-    localparam logic [15:0] CHAR_MAP_BASE_OFFSET = 16'h1000;
-    localparam logic [15:0] FONT_BASE_OFFSET = 16'h2000;
-    localparam logic [15:0] PALETTE_BASE_OFFSET = 16'h6000;
-    localparam logic [63:0] PERIPHERAL_APERTURE_BYTES = 64'd65536;
+    // MMIO map (decoded by offset[15:12]; unused low bits alias within each block):
+    //   0x0000-0x0FFF registers (aligned 32-bit word accesses only; aliases every 0x20)
+    //   0x1000-0x1FFF CHAR_MAP RAM (byte access only; 0x1000-0x13FF canonical)
+    //   0x2000-0x2FFF PALETTE RAM (word access only; 0x2000-0x23FF canonical)
+    //   0x4000-0x7FFF FONT RAM (byte access only; 16 KiB)
+    localparam logic [3:0] MMIO_REGION_REGS = 4'h0;
+    localparam logic [3:0] MMIO_REGION_CHAR_MAP = 4'h1;
+    localparam logic [3:0] MMIO_REGION_PALETTE = 4'h2;
+    localparam logic [2:0] REG_SCROLL_X = 3'd0;
+    localparam logic [2:0] REG_SCROLL_Y = 3'd1;
+    localparam logic [2:0] REG_CONTROL = 3'd2;
+    localparam logic [2:0] REG_FRAME_INDEX = 3'd3;
+    localparam logic [2:0] REG_BUS_MASTER_ADDR = 3'd4;
     localparam int unsigned ACTIVE_X_WIDTH =
         (VIDEO_ACTIVE_WIDTH <= 1) ? 1 : $clog2(VIDEO_ACTIVE_WIDTH);
     localparam int unsigned ACTIVE_Y_WIDTH =
@@ -119,12 +123,6 @@ module gfx2d_peripheral #(
     localparam int unsigned CHARMAP_SPAN_BYTES = CHARMAP_DEPTH;
     localparam int unsigned FONT_SPAN_BYTES = FONT_DEPTH;
     localparam int unsigned PALETTE_SPAN_BYTES = PALETTE_DEPTH * 4;
-    localparam logic [63:0] CHAR_MAP_BASE_OFFSET_U = {48'h0, CHAR_MAP_BASE_OFFSET};
-    localparam logic [63:0] FONT_BASE_OFFSET_U = {48'h0, FONT_BASE_OFFSET};
-    localparam logic [63:0] PALETTE_BASE_OFFSET_U = {48'h0, PALETTE_BASE_OFFSET};
-    localparam logic [15:0] CHAR_MAP_END_OFFSET = 16'(CHAR_MAP_BASE_OFFSET) + 16'(CHARMAP_DEPTH);
-    localparam logic [15:0] FONT_END_OFFSET = 16'(FONT_BASE_OFFSET) + 16'(FONT_DEPTH);
-    localparam logic [15:0] PALETTE_END_OFFSET = 16'(PALETTE_BASE_OFFSET) + 16'(PALETTE_DEPTH * 4);
     localparam int unsigned SCROLL_X_WIDTH =
         ((TILE_WIDTH * TILE_COLUMNS) <= 1) ? 1 : $clog2(TILE_WIDTH * TILE_COLUMNS);
     localparam int unsigned SCROLL_Y_WIDTH =
@@ -148,6 +146,7 @@ module gfx2d_peripheral #(
     logic        periph_mem_d_valid;
     logic        periph_mem_d_ready;
     logic [15:0] periph_addr_offset;
+    logic [2:0]  periph_reg_index;
     logic        periph_byte_access;
     logic        periph_word_access;
     logic        periph_reg_access;
@@ -278,20 +277,14 @@ module gfx2d_peripheral #(
     // -------------------------------------------------------------------------
 `ifndef SYNTHESIS
     initial begin
-        if (!(CHAR_MAP_BASE_OFFSET < FONT_BASE_OFFSET)) begin
-            $fatal(1, "gfx2d_peripheral requires char map window base before font window base");
+        if (64'(CHARMAP_SPAN_BYTES) > 64'd4096) begin
+            $fatal(1, "gfx2d_peripheral char map exceeds 4 KiB decode block");
         end
-        if (!(FONT_BASE_OFFSET < PALETTE_BASE_OFFSET)) begin
-            $fatal(1, "gfx2d_peripheral requires font window base before palette window base");
+        if (64'(PALETTE_SPAN_BYTES) > 64'd4096) begin
+            $fatal(1, "gfx2d_peripheral palette exceeds 4 KiB decode block");
         end
-        if ((CHAR_MAP_BASE_OFFSET_U + 64'(CHARMAP_SPAN_BYTES)) > FONT_BASE_OFFSET_U) begin
-            $fatal(1, "gfx2d_peripheral char map window overlaps font window");
-        end
-        if ((FONT_BASE_OFFSET_U + 64'(FONT_SPAN_BYTES)) > PALETTE_BASE_OFFSET_U) begin
-            $fatal(1, "gfx2d_peripheral font window overlaps palette window");
-        end
-        if ((PALETTE_BASE_OFFSET_U + 64'(PALETTE_SPAN_BYTES)) > PERIPHERAL_APERTURE_BYTES) begin
-            $fatal(1, "gfx2d_peripheral palette window exceeds 64 KiB peripheral aperture");
+        if (64'(FONT_SPAN_BYTES) > 64'd16384) begin
+            $fatal(1, "gfx2d_peripheral font exceeds 16 KiB decode block");
         end
         if (VIDEO_H_BACK_PORCH < 3) begin
             $fatal(1, "gfx2d_peripheral requires VIDEO_H_BACK_PORCH >= 3 for line-buffer prefetch");
@@ -365,42 +358,48 @@ module gfx2d_peripheral #(
     assign periph_addr_offset = periph_mem_a_addr[15:0];
     // Keep the MMIO path single-issue so the zero/non-zero response payload
     // stays paired with exactly one accepted request.
-    assign periph_mem_a_ready = !render_rst && !response_pending;
+    // The CDC bridge keeps periph_mem_a_valid low while render_rst is asserted,
+    // so ready does not need a combinational reset dependency here.
+    assign periph_mem_a_ready = !response_pending;
     assign periph_mem_d_rdata = response_data;
     assign periph_mem_d_valid = response_pending;
     assign periph_byte_access = (periph_mem_a_size == 2'b00);
     assign periph_word_access = (periph_mem_a_size == 2'b10) && (periph_mem_a_addr[1:0] == 2'b00);
-    assign periph_reg_access = periph_word_access && (periph_addr_offset < CHAR_MAP_BASE_OFFSET);
-    assign periph_char_map_access =
-        periph_byte_access &&
-        (periph_addr_offset >= CHAR_MAP_BASE_OFFSET) &&
-        (periph_addr_offset < CHAR_MAP_END_OFFSET);
-    assign periph_font_access =
-        periph_byte_access &&
-        (periph_addr_offset >= FONT_BASE_OFFSET) &&
-        (periph_addr_offset < FONT_END_OFFSET);
-    assign periph_palette_access =
-        periph_word_access &&
-        (periph_addr_offset >= PALETTE_BASE_OFFSET) &&
-        (periph_addr_offset < PALETTE_END_OFFSET);
+    assign periph_reg_index = periph_addr_offset[4:2];
+
+    always_comb begin
+        periph_reg_access = 1'b0;
+        periph_char_map_access = 1'b0;
+        periph_font_access = 1'b0;
+        periph_palette_access = 1'b0;
+        case (periph_addr_offset[15:12])
+            MMIO_REGION_REGS: periph_reg_access = periph_word_access;
+            MMIO_REGION_CHAR_MAP: periph_char_map_access = periph_byte_access;
+            MMIO_REGION_PALETTE: periph_palette_access = periph_word_access;
+            4'h4, 4'h5, 4'h6, 4'h7: periph_font_access = periph_byte_access;
+            default: begin
+            end
+        endcase
+    end
 
     assign char_ram_we = periph_mem_a_handshake && periph_mem_a_we && periph_char_map_access;
-    assign char_ram_waddr = CHARMAP_ADDR_WIDTH'(periph_addr_offset - CHAR_MAP_BASE_OFFSET);
+    assign char_ram_waddr = CHARMAP_ADDR_WIDTH'(periph_addr_offset[CHARMAP_ADDR_WIDTH-1:0]);
     assign char_ram_wdata = periph_mem_a_wdata[7:0];
 
     assign font_ram_we = periph_mem_a_handshake && periph_mem_a_we && periph_font_access;
-    assign font_ram_waddr = FONT_ADDR_WIDTH'(periph_addr_offset - FONT_BASE_OFFSET);
+    assign font_ram_waddr = FONT_ADDR_WIDTH'(periph_addr_offset[FONT_ADDR_WIDTH-1:0]);
     assign font_ram_wdata = periph_mem_a_wdata[7:0];
 
     assign palette_ram_we = periph_mem_a_handshake && periph_mem_a_we && periph_palette_access;
-    assign palette_ram_waddr = PALETTE_ADDR_WIDTH'((periph_addr_offset - PALETTE_BASE_OFFSET) >> 2);
+    assign palette_ram_waddr =
+        PALETTE_ADDR_WIDTH'(periph_addr_offset[2 +: PALETTE_ADDR_WIDTH]);
     assign palette_ram_wdata = periph_mem_a_wdata[23:0];
 
     assign bus_master_addr_write =
         periph_mem_a_handshake &&
         periph_reg_access &&
         periph_mem_a_we &&
-        (periph_addr_offset == REG_BUS_MASTER_ADDR);
+        (periph_reg_index == REG_BUS_MASTER_ADDR);
 
     assign video_skip = 1'b0;
 
@@ -430,7 +429,7 @@ module gfx2d_peripheral #(
 
                 if (periph_reg_access) begin
                     if (periph_mem_a_we) begin
-                        case (periph_addr_offset)
+                        case (periph_reg_index)
                             REG_SCROLL_X: scroll_x_reg <= periph_mem_a_wdata;
                             REG_SCROLL_Y: scroll_y_reg <= periph_mem_a_wdata;
                             REG_CONTROL: video_enable_reg <= periph_mem_a_wdata[0];
@@ -438,7 +437,7 @@ module gfx2d_peripheral #(
                             end
                         endcase
                     end else begin
-                        case (periph_addr_offset)
+                        case (periph_reg_index)
                             REG_SCROLL_X: response_data <= scroll_x_reg;
                             REG_SCROLL_Y: response_data <= scroll_y_reg;
                             REG_CONTROL: response_data <= {31'h0000_0000, video_enable_reg};

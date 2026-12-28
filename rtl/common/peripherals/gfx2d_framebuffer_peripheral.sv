@@ -17,7 +17,8 @@
 //     asynchronously; all crossings use cdc_handshake/ff_sync and the
 //     dual-clock line buffer.
 //
-// MMIO register map (all registers are aligned 32-bit word accesses only):
+// MMIO map (decoded by offset[15:12]; unused low bits alias within each block):
+//   0x0000-0x0FFF registers (aligned 32-bit word accesses only; aliases every 0x20)
 //   0x0000 SCROLL_X            RW
 //   0x0004 SCROLL_Y            RW
 //   0x0008 FRAME_START         WO trigger (bit 0 = 1 starts a frame while idle)
@@ -25,9 +26,9 @@
 //   0x0010 FRAMEBUFFER_BASE    RW 32-bit byte address (4-byte aligned)
 //   0x0014 FRAMEBUFFER_STRIDE  RW 32-bit byte stride (>= ACTIVE_WIDTH * 4)
 //   0x0018 STATUS              RO bit 0 BUSY, bit 1 DONE, bit 2 ERROR
-//   0x1000-0x13FF CHAR_MAP RAM  WO byte access only
-//   0x2000-0x5FFF FONT RAM      WO byte access only
-//   0x6000-0x63FF PALETTE RAM   WO word access only
+//   0x1000-0x1FFF CHAR_MAP RAM  WO byte access only (0x1000-0x13FF canonical)
+//   0x2000-0x2FFF PALETTE RAM   WO word access only (0x2000-0x23FF canonical)
+//   0x4000-0x7FFF FONT RAM      WO byte access only (16 KiB)
 //
 // Frame trigger semantics:
 //   - A valid trigger while idle latches the scroll values, framebuffer base,
@@ -77,17 +78,16 @@ module gfx2d_framebuffer_peripheral #(
     // -------------------------------------------------------------------------
     // Parameters / constants / localparams
     // -------------------------------------------------------------------------
-    localparam logic [15:0] REG_SCROLL_X = 16'h0000;
-    localparam logic [15:0] REG_SCROLL_Y = 16'h0004;
-    localparam logic [15:0] REG_FRAME_START = 16'h0008;
-    localparam logic [15:0] REG_FRAME_INDEX = 16'h000C;
-    localparam logic [15:0] REG_FRAMEBUFFER_BASE = 16'h0010;
-    localparam logic [15:0] REG_FRAMEBUFFER_STRIDE = 16'h0014;
-    localparam logic [15:0] REG_STATUS = 16'h0018;
-    localparam logic [15:0] CHAR_MAP_BASE_OFFSET = 16'h1000;
-    localparam logic [15:0] FONT_BASE_OFFSET = 16'h2000;
-    localparam logic [15:0] PALETTE_BASE_OFFSET = 16'h6000;
-    localparam logic [63:0] PERIPHERAL_APERTURE_BYTES = 64'd65536;
+    localparam logic [3:0] MMIO_REGION_REGS = 4'h0;
+    localparam logic [3:0] MMIO_REGION_CHAR_MAP = 4'h1;
+    localparam logic [3:0] MMIO_REGION_PALETTE = 4'h2;
+    localparam logic [2:0] REG_SCROLL_X = 3'd0;
+    localparam logic [2:0] REG_SCROLL_Y = 3'd1;
+    localparam logic [2:0] REG_FRAME_START = 3'd2;
+    localparam logic [2:0] REG_FRAME_INDEX = 3'd3;
+    localparam logic [2:0] REG_FRAMEBUFFER_BASE = 3'd4;
+    localparam logic [2:0] REG_FRAMEBUFFER_STRIDE = 3'd5;
+    localparam logic [2:0] REG_STATUS = 3'd6;
     localparam int unsigned ACTIVE_X_WIDTH =
         (ACTIVE_WIDTH <= 1) ? 1 : $clog2(ACTIVE_WIDTH);
     localparam int unsigned ACTIVE_Y_WIDTH =
@@ -107,12 +107,6 @@ module gfx2d_framebuffer_peripheral #(
     localparam int unsigned CHARMAP_SPAN_BYTES = CHARMAP_DEPTH;
     localparam int unsigned FONT_SPAN_BYTES = FONT_DEPTH;
     localparam int unsigned PALETTE_SPAN_BYTES = PALETTE_DEPTH * 4;
-    localparam logic [63:0] CHAR_MAP_BASE_OFFSET_U = {48'h0, CHAR_MAP_BASE_OFFSET};
-    localparam logic [63:0] FONT_BASE_OFFSET_U = {48'h0, FONT_BASE_OFFSET};
-    localparam logic [63:0] PALETTE_BASE_OFFSET_U = {48'h0, PALETTE_BASE_OFFSET};
-    localparam logic [15:0] CHAR_MAP_END_OFFSET = 16'(CHAR_MAP_BASE_OFFSET) + 16'(CHARMAP_DEPTH);
-    localparam logic [15:0] FONT_END_OFFSET = 16'(FONT_BASE_OFFSET) + 16'(FONT_DEPTH);
-    localparam logic [15:0] PALETTE_END_OFFSET = 16'(PALETTE_BASE_OFFSET) + 16'(PALETTE_DEPTH * 4);
     localparam int unsigned SCROLL_X_WIDTH =
         ((TILE_WIDTH * TILE_COLUMNS) <= 1) ? 1 : $clog2(TILE_WIDTH * TILE_COLUMNS);
     localparam int unsigned SCROLL_Y_WIDTH =
@@ -123,20 +117,14 @@ module gfx2d_framebuffer_peripheral #(
     // -------------------------------------------------------------------------
 `ifndef SYNTHESIS
     initial begin
-        if (!(CHAR_MAP_BASE_OFFSET < FONT_BASE_OFFSET)) begin
-            $fatal(1, "gfx2d_framebuffer_peripheral requires char map window base before font window base");
+        if (64'(CHARMAP_SPAN_BYTES) > 64'd4096) begin
+            $fatal(1, "gfx2d_framebuffer_peripheral char map exceeds 4 KiB decode block");
         end
-        if (!(FONT_BASE_OFFSET < PALETTE_BASE_OFFSET)) begin
-            $fatal(1, "gfx2d_framebuffer_peripheral requires font window base before palette window base");
+        if (64'(PALETTE_SPAN_BYTES) > 64'd4096) begin
+            $fatal(1, "gfx2d_framebuffer_peripheral palette exceeds 4 KiB decode block");
         end
-        if ((CHAR_MAP_BASE_OFFSET_U + 64'(CHARMAP_SPAN_BYTES)) > FONT_BASE_OFFSET_U) begin
-            $fatal(1, "gfx2d_framebuffer_peripheral char map window overlaps font window");
-        end
-        if ((FONT_BASE_OFFSET_U + 64'(FONT_SPAN_BYTES)) > PALETTE_BASE_OFFSET_U) begin
-            $fatal(1, "gfx2d_framebuffer_peripheral font window overlaps palette window");
-        end
-        if ((PALETTE_BASE_OFFSET_U + 64'(PALETTE_SPAN_BYTES)) > PERIPHERAL_APERTURE_BYTES) begin
-            $fatal(1, "gfx2d_framebuffer_peripheral palette window exceeds 64 KiB peripheral aperture");
+        if (64'(FONT_SPAN_BYTES) > 64'd16384) begin
+            $fatal(1, "gfx2d_framebuffer_peripheral font exceeds 16 KiB decode block");
         end
     end
 `endif
@@ -236,39 +224,48 @@ module gfx2d_framebuffer_peripheral #(
     logic [23:0] palette_ram_wdata;
     logic        palette_ram_we;
 
+    logic [2:0]  periph_reg_index;
+
     assign periph_mem_a_handshake = periph_mem_a_valid && periph_mem_a_ready;
     assign periph_mem_d_handshake = periph_mem_d_valid && periph_mem_d_ready;
     assign periph_addr_offset = periph_mem_a_addr[15:0];
-    assign periph_mem_a_ready = !render_rst && !response_pending;
+    assign periph_reg_index = periph_addr_offset[4:2];
+    // The CDC bridge keeps periph_mem_a_valid low while render_rst is asserted,
+    // so ready does not need a combinational reset dependency here. Keeping
+    // render_rst out of the handshake cone avoids long reset-to-datapath paths.
+    assign periph_mem_a_ready = !response_pending;
     assign periph_mem_d_rdata = response_data;
     assign periph_mem_d_valid = response_pending;
     assign periph_byte_access = (periph_mem_a_size == 2'b00);
     assign periph_word_access =
         (periph_mem_a_size == 2'b10) && (periph_mem_a_addr[1:0] == 2'b00);
-    assign periph_reg_access = periph_word_access && (periph_addr_offset < CHAR_MAP_BASE_OFFSET);
-    assign periph_char_map_access =
-        periph_byte_access &&
-        (periph_addr_offset >= CHAR_MAP_BASE_OFFSET) &&
-        (periph_addr_offset < CHAR_MAP_END_OFFSET);
-    assign periph_font_access =
-        periph_byte_access &&
-        (periph_addr_offset >= FONT_BASE_OFFSET) &&
-        (periph_addr_offset < FONT_END_OFFSET);
-    assign periph_palette_access =
-        periph_word_access &&
-        (periph_addr_offset >= PALETTE_BASE_OFFSET) &&
-        (periph_addr_offset < PALETTE_END_OFFSET);
+
+    always_comb begin
+        periph_reg_access = 1'b0;
+        periph_char_map_access = 1'b0;
+        periph_font_access = 1'b0;
+        periph_palette_access = 1'b0;
+        case (periph_addr_offset[15:12])
+            MMIO_REGION_REGS: periph_reg_access = periph_word_access;
+            MMIO_REGION_CHAR_MAP: periph_char_map_access = periph_byte_access;
+            MMIO_REGION_PALETTE: periph_palette_access = periph_word_access;
+            4'h4, 4'h5, 4'h6, 4'h7: periph_font_access = periph_byte_access;
+            default: begin
+            end
+        endcase
+    end
 
     assign char_ram_we = periph_mem_a_handshake && periph_mem_a_we && periph_char_map_access;
-    assign char_ram_waddr = CHARMAP_ADDR_WIDTH'(periph_addr_offset - CHAR_MAP_BASE_OFFSET);
+    assign char_ram_waddr = CHARMAP_ADDR_WIDTH'(periph_addr_offset[CHARMAP_ADDR_WIDTH-1:0]);
     assign char_ram_wdata = periph_mem_a_wdata[7:0];
 
     assign font_ram_we = periph_mem_a_handshake && periph_mem_a_we && periph_font_access;
-    assign font_ram_waddr = FONT_ADDR_WIDTH'(periph_addr_offset - FONT_BASE_OFFSET);
+    assign font_ram_waddr = FONT_ADDR_WIDTH'(periph_addr_offset[FONT_ADDR_WIDTH-1:0]);
     assign font_ram_wdata = periph_mem_a_wdata[7:0];
 
     assign palette_ram_we = periph_mem_a_handshake && periph_mem_a_we && periph_palette_access;
-    assign palette_ram_waddr = PALETTE_ADDR_WIDTH'((periph_addr_offset - PALETTE_BASE_OFFSET) >> 2);
+    assign palette_ram_waddr =
+        PALETTE_ADDR_WIDTH'(periph_addr_offset[2 +: PALETTE_ADDR_WIDTH]);
     assign palette_ram_wdata = periph_mem_a_wdata[23:0];
 
     // -------------------------------------------------------------------------
@@ -374,14 +371,14 @@ module gfx2d_framebuffer_peripheral #(
             end
 
             if (periph_mem_a_handshake) begin
-                // response_data intentionally is not reset because response_pending
-                // marks when the payload is meaningful.
+                // response_data intentionally is not reset because
+                // response_pending marks when the payload is meaningful.
                 response_data <= 32'h0000_0000;
                 response_pending <= 1'b1;
 
                 if (periph_reg_access) begin
                     if (periph_mem_a_we) begin
-                        case (periph_addr_offset)
+                        case (periph_reg_index)
                             REG_SCROLL_X: scroll_x_reg <= periph_mem_a_wdata;
                             REG_SCROLL_Y: scroll_y_reg <= periph_mem_a_wdata;
                             REG_FRAME_START: begin
@@ -406,7 +403,7 @@ module gfx2d_framebuffer_peripheral #(
                             end
                         endcase
                     end else begin
-                        case (periph_addr_offset)
+                        case (periph_reg_index)
                             REG_SCROLL_X: response_data <= scroll_x_reg;
                             REG_SCROLL_Y: response_data <= scroll_y_reg;
                             REG_FRAME_START: response_data <= 32'h0000_0000;
@@ -671,13 +668,16 @@ module gfx2d_framebuffer_peripheral #(
                 end
 
                 W_RELEASE: begin
+                    // Refresh the line/pixel payload unconditionally so the
+                    // last-line comparison only drives the state transition,
+                    // not the pixel/line register enables.
+                    writer_pixel_x <= '0;
+                    writer_line_base_reg <= writer_line_base_reg + writer_stride_reg;
+                    writer_pixel_addr_reg <= writer_line_base_reg + writer_stride_reg;
                     if (writer_line_y == ACTIVE_Y_WIDTH'(ACTIVE_HEIGHT - 1)) begin
                         writer_state <= W_DONE;
                     end else begin
                         writer_line_y <= writer_line_y + 1'b1;
-                        writer_line_base_reg <= writer_line_base_reg + writer_stride_reg;
-                        writer_pixel_addr_reg <= writer_line_base_reg + writer_stride_reg;
-                        writer_pixel_x <= '0;
                         writer_state <= W_LINE_WAIT;
                     end
                 end

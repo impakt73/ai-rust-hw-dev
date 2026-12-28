@@ -28,7 +28,7 @@ module top #(
     parameter int CLK_FREQ_HZ = 50_000_000,
     parameter int RESET_CYCLES = 8,      // Number of cycles to hold reset after release
     parameter int unsigned GFX2D_BASE_ADDR = 32'h3000_0000,
-    parameter int unsigned GFX2D_ADDR_SIZE = 32'h0000_6400,
+    parameter int unsigned GFX2D_ADDR_SIZE = 32'h0000_8000,
     parameter int unsigned SDRAM_BASE_ADDR = 32'h1000_0000,
     parameter int unsigned SDRAM_ADDR_SIZE = 32'h0400_0000,
     parameter int unsigned AUDIOSYS_BASE_ADDR = 32'h6000_0000,
