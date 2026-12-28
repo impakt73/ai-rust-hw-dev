@@ -77,7 +77,11 @@ module csr_file #(
     logic [31:0] csr_cycle;
     logic [31:0] csr_instret;
     logic [31:0] csr_mip_next;
-    logic [31:0] csr_rdata_next;
+    logic [16:0] csr_sel_next;
+    logic [16:0] csr_sel_reg;
+    logic [31:0] csr_rdata_fflags;
+    logic [31:0] csr_rdata_frm;
+    logic [31:0] csr_rdata_fcsr;
 
     logic [31:0] csr_mstatus_reg;
     logic [31:0] csr_medeleg_reg;
@@ -128,34 +132,57 @@ module csr_file #(
         3'b000
     };
 
+    // Pipeline the CSR address decode by one cycle; the data mux then runs
+    // from the registered one-hot select so the read path is not a single
+    // decode-plus-wide-mux cone from the decoder address register.
     always_comb begin
-        case (csr_addr)
-            CSR_FFLAGS:    csr_rdata_next = ENABLE_F_EXT ? {27'h0, csr_fcsr_reg[4:0]} : 32'h0;
-            CSR_FRM:       csr_rdata_next = ENABLE_F_EXT ? {29'h0, csr_fcsr_reg[7:5]} : 32'h0;
-            CSR_FCSR:      csr_rdata_next = ENABLE_F_EXT ? {24'h0, csr_fcsr_reg[7:0]} : 32'h0;
-            CSR_MSTATUS:   csr_rdata_next = csr_mstatus_reg;
-            CSR_MISA:      csr_rdata_next = CSR_MISA_CONST;
-            CSR_MEDELEG:   csr_rdata_next = csr_medeleg_reg;
-            CSR_MIDELEG:   csr_rdata_next = csr_mideleg_reg;
-            CSR_MIE:       csr_rdata_next = csr_mie_reg;
-            CSR_MTVEC:     csr_rdata_next = csr_mtvec_reg;
-            CSR_MSCRATCH:  csr_rdata_next = csr_mscratch_reg;
-            CSR_MEPC:      csr_rdata_next = csr_mepc_reg;
-            CSR_MCAUSE:    csr_rdata_next = csr_mcause_reg;
-            CSR_MTVAL:     csr_rdata_next = csr_mtval_reg;
-            CSR_MIP:       csr_rdata_next = csr_mip_next;
-            CSR_CYCLE:     csr_rdata_next = csr_cycle;
-            CSR_TIME:      csr_rdata_next = csr_cycle;
-            CSR_INSTRET:   csr_rdata_next = csr_instret;
-            CSR_CYCLEH:    csr_rdata_next = 32'h0;
-            CSR_TIMEH:     csr_rdata_next = 32'h0;
-            CSR_INSTRETH:  csr_rdata_next = 32'h0;
-            CSR_MVENDORID: csr_rdata_next = 32'h0;
-            CSR_MARCHID:   csr_rdata_next = 32'h0;
-            CSR_MIMPID:    csr_rdata_next = 32'h0001_0000;
-            CSR_MHARTID:   csr_rdata_next = 32'h0;
-            default:       csr_rdata_next = 32'h0;
-        endcase
+        csr_sel_next = 17'b0;
+        csr_sel_next[0]  = (csr_addr == CSR_FFLAGS);
+        csr_sel_next[1]  = (csr_addr == CSR_FRM);
+        csr_sel_next[2]  = (csr_addr == CSR_FCSR);
+        csr_sel_next[3]  = (csr_addr == CSR_MSTATUS);
+        csr_sel_next[4]  = (csr_addr == CSR_MISA);
+        csr_sel_next[5]  = (csr_addr == CSR_MEDELEG);
+        csr_sel_next[6]  = (csr_addr == CSR_MIDELEG);
+        csr_sel_next[7]  = (csr_addr == CSR_MIE);
+        csr_sel_next[8]  = (csr_addr == CSR_MTVEC);
+        csr_sel_next[9]  = (csr_addr == CSR_MSCRATCH);
+        csr_sel_next[10] = (csr_addr == CSR_MEPC);
+        csr_sel_next[11] = (csr_addr == CSR_MCAUSE);
+        csr_sel_next[12] = (csr_addr == CSR_MTVAL);
+        csr_sel_next[13] = (csr_addr == CSR_MIP);
+        csr_sel_next[14] = (csr_addr == CSR_CYCLE) || (csr_addr == CSR_TIME);
+        csr_sel_next[15] = (csr_addr == CSR_INSTRET);
+        csr_sel_next[16] = (csr_addr == CSR_MIMPID);
+    end
+
+    always_ff @(posedge clk) begin
+        csr_sel_reg <= csr_sel_next;
+    end
+
+    assign csr_rdata_fflags = ENABLE_F_EXT ? {27'h0, csr_fcsr_reg[4:0]} : 32'h0;
+    assign csr_rdata_frm    = ENABLE_F_EXT ? {29'h0, csr_fcsr_reg[7:5]} : 32'h0;
+    assign csr_rdata_fcsr   = ENABLE_F_EXT ? {24'h0, csr_fcsr_reg[7:0]} : 32'h0;
+
+    always_comb begin
+        csr_rdata =
+            ({32{csr_sel_reg[0]}}  & csr_rdata_fflags) |
+            ({32{csr_sel_reg[1]}}  & csr_rdata_frm) |
+            ({32{csr_sel_reg[2]}}  & csr_rdata_fcsr) |
+            ({32{csr_sel_reg[3]}}  & csr_mstatus_reg) |
+            ({32{csr_sel_reg[4]}}  & CSR_MISA_CONST) |
+            ({32{csr_sel_reg[5]}}  & csr_medeleg_reg) |
+            ({32{csr_sel_reg[6]}}  & csr_mideleg_reg) |
+            ({32{csr_sel_reg[7]}}  & csr_mie_reg) |
+            ({32{csr_sel_reg[8]}}  & csr_mtvec_reg) |
+            ({32{csr_sel_reg[9]}}  & csr_mscratch_reg) |
+            ({32{csr_sel_reg[10]}} & csr_mepc_reg) |
+            ({32{csr_sel_reg[11]}} & csr_mcause_reg) |
+            ({32{csr_sel_reg[12]}} & csr_mtval_reg) |
+            ({32{csr_sel_reg[13]}} & csr_mip_next) |
+            ({32{csr_sel_reg[14]}} & csr_cycle) |
+            ({32{csr_sel_reg[15]}} & csr_instret) |
+            ({32{csr_sel_reg[16]}} & 32'h0001_0000);
     end
 
     always_comb begin
@@ -180,7 +207,6 @@ module csr_file #(
 
     always_ff @(posedge clk) begin
         if (rst) begin
-            csr_rdata        <= 32'h0;
             csr_cycle        <= 32'h0;
             csr_instret      <= 32'h0;
             csr_mstatus_reg  <= 32'h0;
@@ -194,7 +220,6 @@ module csr_file #(
             csr_mtval_reg    <= 32'h0;
             csr_fcsr_reg     <= 32'h0;
         end else begin
-            csr_rdata <= csr_rdata_next;
             csr_cycle <= csr_cycle + 32'd1;
             if (instr_complete)
                 csr_instret <= csr_instret + 32'd1;

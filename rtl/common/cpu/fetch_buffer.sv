@@ -3,13 +3,17 @@
 // Manages instruction fetch buffering for compressed (16-bit) and standard (32-bit) instructions
 // Handles half-word alignment and buffer state across instruction boundaries
 
-module fetch_buffer (
+module fetch_buffer #(
+    parameter bit REGISTER_ASSEMBLED = 1'b0  // Capture assembled instruction on live fetch arrival
+) (
     input wire logic        clk,
     input wire logic        rst,
     
     // Memory interface
-    input wire logic [31:0] imem_data,       // Data from instruction memory
+    input wire logic [31:0] imem_data,       // Data from instruction memory (staged)
     input wire logic        imem_ready,      // Memory has valid data
+    input wire logic [31:0] imem_data_live = 32'd0, // Live response data on arrival
+    input wire logic        imem_capture = 1'b0,    // Pulse when live response arrives
     
     // Program counter
     input wire logic [31:0] pc,              // Current PC value
@@ -37,8 +41,12 @@ module fetch_buffer (
     logic [15:0] buffered_half_next; // Next value for buffered_half
     
     // Assembled instruction (16-bit or 32-bit)
-    logic [31:0] assembled_insn;             // Assembled instruction before decompression
+    logic [31:0] assembled_insn;             // Assembled instruction from staged data
+    logic [31:0] assembled_insn_live;        // Assembled instruction from live response data
+    logic [31:0] assembled_insn_reg;         // Captured assembled instruction (registered mode)
+    logic [31:0] assembled_insn_decompress;  // Assembled instruction fed to decompressor
     logic [15:0] current_half;               // Current half-word from memory
+    logic [15:0] current_half_live;          // Current half-word from live response data
     logic        insn_is_compressed;         // Current assembled instruction is compressed
     logic        current_insn_compressed;    // Current executing instruction is compressed
     logic        decomp_is_compressed_internal; // Decompressor compression detect
@@ -95,12 +103,44 @@ module fetch_buffer (
         
     end
 
+    // Live-response assembly mirrors the staged-data assembly so it can be
+    // captured one cycle earlier (on the bus response handshake edge).
+    always_comb begin
+        if (buffer_valid) begin
+            current_half_live = buffered_half;
+        end else begin
+            current_half_live = imem_data_live[15:0];
+        end
+
+        if (current_half_live[1:0] != 2'b11) begin
+            assembled_insn_live = {16'h0, current_half_live};
+        end else if (buffer_valid) begin
+            assembled_insn_live = {imem_data_live[31:16], buffered_half};
+        end else begin
+            assembled_insn_live = imem_data_live;
+        end
+    end
+
+    generate
+        if (REGISTER_ASSEMBLED) begin : gen_registered_assembled
+            always_ff @(posedge clk) begin
+                if (imem_capture) begin
+                    assembled_insn_reg <= assembled_insn_live;
+                end
+            end
+
+            assign assembled_insn_decompress = assembled_insn_reg;
+        end else begin : gen_combinational_assembled
+            assign assembled_insn_decompress = assembled_insn;
+        end
+    endgenerate
+
     // ============================================================
     // Decompressor
     // ============================================================
     decompress u_decompress (
-        .insn_16(assembled_insn[15:0]),
-        .insn_32_in(assembled_insn),
+        .insn_16(assembled_insn_decompress[15:0]),
+        .insn_32_in(assembled_insn_decompress),
         .insn_32(instruction),
         .is_compressed(decomp_is_compressed_internal),
         .is_valid(valid)

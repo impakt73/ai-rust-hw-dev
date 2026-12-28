@@ -51,6 +51,16 @@ module decoder #(
     output logic        instruction_valid  // Instruction is valid/recognized
 );
 
+    // Register the reset locally to keep the high-fanout decoder reset path
+    // from routing across the die before fanning out to the decoded flags.
+    logic rst_local;
+    always_ff @(posedge clk) begin
+        if (rst)
+            rst_local <= 1'b1;
+        else
+            rst_local <= 1'b0;
+    end
+
     logic [6:0]  opcode_dec;
     logic [4:0]  rd_dec;
     logic [4:0]  rs1_dec;
@@ -226,17 +236,27 @@ module decoder #(
                 // I-type ALU operations (ADDI, ANDI, ORI, etc.)
                 alu_src_dec = 1'b1;  // Use immediate
                 reg_write_dec = 1'b1;
-                case (funct3_dec)
-                    3'b000: alu_op_dec = ALU_ADD;   // ADDI
-                    3'b111: alu_op_dec = ALU_AND;   // ANDI
-                    3'b110: alu_op_dec = ALU_OR;    // ORI
-                    3'b100: alu_op_dec = ALU_XOR;   // XORI
-                    3'b001: alu_op_dec = ALU_SLL;   // SLLI
-                    3'b101: alu_op_dec = (funct7_dec[5]) ? ALU_SRA : ALU_SRL;  // SRAI/SRLI
-                    3'b010: alu_op_dec = ALU_SLT;   // SLTI
-                    3'b011: alu_op_dec = ALU_SLTU;  // SLTIU
-                    default: alu_op_dec = ALU_ADD;
-                endcase
+                // Use an explicit priority chain instead of a small case so
+                // synthesis does not infer a registered ROM on instruction
+                // field bits retimed across the instruction register.
+                if (funct3_dec == 3'b000)
+                    alu_op_dec = ALU_ADD;   // ADDI
+                else if (funct3_dec == 3'b111)
+                    alu_op_dec = ALU_AND;   // ANDI
+                else if (funct3_dec == 3'b110)
+                    alu_op_dec = ALU_OR;    // ORI
+                else if (funct3_dec == 3'b100)
+                    alu_op_dec = ALU_XOR;   // XORI
+                else if (funct3_dec == 3'b001)
+                    alu_op_dec = ALU_SLL;   // SLLI
+                else if (funct3_dec == 3'b101)
+                    alu_op_dec = (funct7_dec[5]) ? ALU_SRA : ALU_SRL;  // SRAI/SRLI
+                else if (funct3_dec == 3'b010)
+                    alu_op_dec = ALU_SLT;   // SLTI
+                else if (funct3_dec == 3'b011)
+                    alu_op_dec = ALU_SLTU;  // SLTIU
+                else
+                    alu_op_dec = ALU_ADD;
             end
 
             OP_REG: begin
@@ -248,17 +268,24 @@ module decoder #(
                 if (funct7_dec == 7'b0000001) begin
                     // M extension instructions (multiplication and division)
                     if (ENABLE_M_EXT) begin
-                        case (funct3_dec)
-                            3'b000: alu_op_dec = ALU_MUL;     // MUL
-                            3'b001: alu_op_dec = ALU_MULH;    // MULH
-                            3'b010: alu_op_dec = ALU_MULHSU;  // MULHSU
-                            3'b011: alu_op_dec = ALU_MULHU;   // MULHU
-                            3'b100: alu_op_dec = ALU_DIV;     // DIV
-                            3'b101: alu_op_dec = ALU_DIVU;    // DIVU
-                            3'b110: alu_op_dec = ALU_REM;     // REM
-                            3'b111: alu_op_dec = ALU_REMU;    // REMU
-                            default: alu_op_dec = ALU_ADD;
-                        endcase
+                        if (funct3_dec == 3'b000)
+                            alu_op_dec = ALU_MUL;     // MUL
+                        else if (funct3_dec == 3'b001)
+                            alu_op_dec = ALU_MULH;    // MULH
+                        else if (funct3_dec == 3'b010)
+                            alu_op_dec = ALU_MULHSU;  // MULHSU
+                        else if (funct3_dec == 3'b011)
+                            alu_op_dec = ALU_MULHU;   // MULHU
+                        else if (funct3_dec == 3'b100)
+                            alu_op_dec = ALU_DIV;     // DIV
+                        else if (funct3_dec == 3'b101)
+                            alu_op_dec = ALU_DIVU;    // DIVU
+                        else if (funct3_dec == 3'b110)
+                            alu_op_dec = ALU_REM;     // REM
+                        else if (funct3_dec == 3'b111)
+                            alu_op_dec = ALU_REMU;    // REMU
+                        else
+                            alu_op_dec = ALU_ADD;
                     end else begin
                         // M extension disabled - treat as invalid/NOP
                         alu_op_dec = ALU_ADD;
@@ -267,17 +294,24 @@ module decoder #(
                     end
                 end else begin
                     // Standard RV32I R-type instructions
-                    case (funct3_dec)
-                        3'b000: alu_op_dec = (funct7_dec[5]) ? ALU_SUB : ALU_ADD;  // SUB/ADD
-                        3'b111: alu_op_dec = ALU_AND;   // AND
-                        3'b110: alu_op_dec = ALU_OR;    // OR
-                        3'b100: alu_op_dec = ALU_XOR;   // XOR
-                        3'b001: alu_op_dec = ALU_SLL;   // SLL
-                        3'b101: alu_op_dec = (funct7_dec[5]) ? ALU_SRA : ALU_SRL;  // SRA/SRL
-                        3'b010: alu_op_dec = ALU_SLT;   // SLT
-                        3'b011: alu_op_dec = ALU_SLTU;  // SLTU
-                        default: alu_op_dec = ALU_ADD;
-                    endcase
+                    if (funct3_dec == 3'b000)
+                        alu_op_dec = (funct7_dec[5]) ? ALU_SUB : ALU_ADD;  // SUB/ADD
+                    else if (funct3_dec == 3'b111)
+                        alu_op_dec = ALU_AND;   // AND
+                    else if (funct3_dec == 3'b110)
+                        alu_op_dec = ALU_OR;    // OR
+                    else if (funct3_dec == 3'b100)
+                        alu_op_dec = ALU_XOR;   // XOR
+                    else if (funct3_dec == 3'b001)
+                        alu_op_dec = ALU_SLL;   // SLL
+                    else if (funct3_dec == 3'b101)
+                        alu_op_dec = (funct7_dec[5]) ? ALU_SRA : ALU_SRL;  // SRA/SRL
+                    else if (funct3_dec == 3'b010)
+                        alu_op_dec = ALU_SLT;   // SLT
+                    else if (funct3_dec == 3'b011)
+                        alu_op_dec = ALU_SLTU;  // SLTU
+                    else
+                        alu_op_dec = ALU_ADD;
                 end
             end
 
@@ -371,16 +405,19 @@ module decoder #(
                     // rd (instruction[11:7]) to be zero, with funct3 already
                     // checked above, so instruction[19:7] must be all zeros.
                     if (instruction[19:7] == 13'b0) begin
-                        case (instruction[31:20])
-                            12'h000: is_ecall_dec = 1'b1;   // ECALL
-                            12'h001: is_ebreak_dec = 1'b1;  // EBREAK
-                            12'h105: is_wfi_dec = 1'b1;     // WFI
-                            12'h302: is_mret_dec = 1'b1;    // MRET
+                        if (instruction[31:20] == 12'h000)
+                            is_ecall_dec = 1'b1;   // ECALL
+                        else if (instruction[31:20] == 12'h001)
+                            is_ebreak_dec = 1'b1;  // EBREAK
+                        else if (instruction[31:20] == 12'h105)
+                            is_wfi_dec = 1'b1;     // WFI
+                        else if (instruction[31:20] == 12'h302)
+                            is_mret_dec = 1'b1;    // MRET
+                        else
                             // Keep unsupported SYSTEM funct12 values on the existing
                             // invalid-instruction path until later trap phases add
                             // architectural illegal-instruction handling.
-                            default: instruction_valid_dec = 1'b0;
-                        endcase
+                            instruction_valid_dec = 1'b0;
                     end else begin
                         instruction_valid_dec = 1'b0;
                     end
@@ -400,68 +437,55 @@ module decoder #(
                 mem_read_dec = 1'b1;      // Default: all atomics read (overridden for SC)
                 
                 // Decode specific atomic operation based on funct5_dec
-                case (funct5_dec)
-                    5'b00010: begin   // LR.W
-                        is_lr_dec = 1'b1;
-                        mem_write_dec = 1'b0;  // LR only reads
-                    end
-                    5'b00011: begin   // SC.W
-                        is_sc_dec = 1'b1;
-                        mem_read_dec = 1'b0;   // SC doesn't read - it checks reservation
-                        mem_write_dec = 1'b1;  // SC conditionally writes
-                    end
-                    5'b00001: begin   // AMOSWAP.W
-                        is_amo_dec = 1'b1;
-                        mem_write_dec = 1'b1;
-                        // SWAP doesn't need ALU operation (direct data path)
-                    end
-                    5'b00000: begin   // AMOADD.W
-                        is_amo_dec = 1'b1;
-                        mem_write_dec = 1'b1;
-                        alu_op_dec = ALU_ADD;
-                    end
-                    5'b00100: begin   // AMOXOR.W
-                        is_amo_dec = 1'b1;
-                        mem_write_dec = 1'b1;
-                        alu_op_dec = ALU_XOR;
-                    end
-                    5'b01100: begin   // AMOAND.W
-                        is_amo_dec = 1'b1;
-                        mem_write_dec = 1'b1;
-                        alu_op_dec = ALU_AND;
-                    end
-                    5'b01000: begin   // AMOOR.W
-                        is_amo_dec = 1'b1;
-                        mem_write_dec = 1'b1;
-                        alu_op_dec = ALU_OR;
-                    end
-                    5'b10000: begin   // AMOMIN.W
-                        is_amo_dec = 1'b1;
-                        mem_write_dec = 1'b1;
-                        alu_op_dec = ALU_MIN;
-                    end
-                    5'b10100: begin   // AMOMAX.W
-                        is_amo_dec = 1'b1;
-                        mem_write_dec = 1'b1;
-                        alu_op_dec = ALU_MAX;
-                    end
-                    5'b11000: begin   // AMOMINU.W
-                        is_amo_dec = 1'b1;
-                        mem_write_dec = 1'b1;
-                        alu_op_dec = ALU_MINU;
-                    end
-                    5'b11100: begin   // AMOMAXU.W
-                        is_amo_dec = 1'b1;
-                        mem_write_dec = 1'b1;
-                        alu_op_dec = ALU_MAXU;
-                    end
-                    default: begin    // Unknown atomic operation - treat as NOP
-                        is_amo_dec = 1'b0;
-                        mem_write_dec = 1'b0;
-                        mem_read_dec = 1'b0;
-                        reg_write_dec = 1'b0;
-                    end
-                endcase
+                if (funct5_dec == 5'b00010) begin   // LR.W
+                    is_lr_dec = 1'b1;
+                    mem_write_dec = 1'b0;  // LR only reads
+                end else if (funct5_dec == 5'b00011) begin   // SC.W
+                    is_sc_dec = 1'b1;
+                    mem_read_dec = 1'b0;   // SC doesn't read - it checks reservation
+                    mem_write_dec = 1'b1;  // SC conditionally writes
+                end else if (funct5_dec == 5'b00001) begin   // AMOSWAP.W
+                    is_amo_dec = 1'b1;
+                    mem_write_dec = 1'b1;
+                    // SWAP doesn't need ALU operation (direct data path)
+                end else if (funct5_dec == 5'b00000) begin   // AMOADD.W
+                    is_amo_dec = 1'b1;
+                    mem_write_dec = 1'b1;
+                    alu_op_dec = ALU_ADD;
+                end else if (funct5_dec == 5'b00100) begin   // AMOXOR.W
+                    is_amo_dec = 1'b1;
+                    mem_write_dec = 1'b1;
+                    alu_op_dec = ALU_XOR;
+                end else if (funct5_dec == 5'b01100) begin   // AMOAND.W
+                    is_amo_dec = 1'b1;
+                    mem_write_dec = 1'b1;
+                    alu_op_dec = ALU_AND;
+                end else if (funct5_dec == 5'b01000) begin   // AMOOR.W
+                    is_amo_dec = 1'b1;
+                    mem_write_dec = 1'b1;
+                    alu_op_dec = ALU_OR;
+                end else if (funct5_dec == 5'b10000) begin   // AMOMIN.W
+                    is_amo_dec = 1'b1;
+                    mem_write_dec = 1'b1;
+                    alu_op_dec = ALU_MIN;
+                end else if (funct5_dec == 5'b10100) begin   // AMOMAX.W
+                    is_amo_dec = 1'b1;
+                    mem_write_dec = 1'b1;
+                    alu_op_dec = ALU_MAX;
+                end else if (funct5_dec == 5'b11000) begin   // AMOMINU.W
+                    is_amo_dec = 1'b1;
+                    mem_write_dec = 1'b1;
+                    alu_op_dec = ALU_MINU;
+                end else if (funct5_dec == 5'b11100) begin   // AMOMAXU.W
+                    is_amo_dec = 1'b1;
+                    mem_write_dec = 1'b1;
+                    alu_op_dec = ALU_MAXU;
+                end else begin    // Unknown atomic operation - treat as NOP
+                    is_amo_dec = 1'b0;
+                    mem_write_dec = 1'b0;
+                    mem_read_dec = 1'b0;
+                    reg_write_dec = 1'b0;
+                end
             end
             
             OP_FP: begin
@@ -597,7 +621,7 @@ module decoder #(
     // Hold the last decoded instruction between fetches so the multi-cycle CPU can
     // consume a stable set of decoder outputs through DECODE/EXECUTE/WRITEBACK.
     always_ff @(posedge clk) begin
-        if (rst) begin
+        if (rst_local) begin
             opcode <= 7'h0;
             rd <= 5'h0;
             rs1 <= 5'h0;
