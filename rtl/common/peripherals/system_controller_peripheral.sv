@@ -113,6 +113,8 @@ module system_controller #(
     generate
         if (CYCLES_PER_US == 1) begin : gen_1mhz
             assign microsecond_elapsed = 1'b1;
+            assign millisecond_elapsed = microsecond_elapsed && (us_sub_counter >= 10'd999);
+            assign second_elapsed = millisecond_elapsed && (ms_sub_counter >= 10'd999);
 
             always_ff @(posedge clk) begin
                 if (rst) begin
@@ -122,17 +124,47 @@ module system_controller #(
                 end
             end
         end else begin : gen_high_freq
+            // Registered tick and wrap flags keep the cycle counter out of the
+            // long chained comparator path into the elapsed-time register CEs.
+            logic us_tick_reg;
+            logic us_sub_max_reg;
+            logic ms_sub_max_reg;
+
+            assign microsecond_elapsed = us_tick_reg;
+            assign millisecond_elapsed = us_tick_reg && us_sub_max_reg;
+            assign second_elapsed = us_tick_reg && us_sub_max_reg && ms_sub_max_reg;
+
             always_ff @(posedge clk) begin
                 if (rst) begin
                     cycle_counter <= '0;
-                end else if (cycle_counter >= CYCLE_COUNTER_WIDTH'(CYCLES_PER_US - 1)) begin
-                    cycle_counter <= '0;
+                    us_tick_reg <= 1'b0;
+                    us_sub_max_reg <= 1'b0;
+                    ms_sub_max_reg <= 1'b0;
                 end else begin
-                    cycle_counter <= cycle_counter + 1'b1;
+                    us_tick_reg <= (cycle_counter >= CYCLE_COUNTER_WIDTH'(CYCLES_PER_US - 2));
+                    if (us_tick_reg) begin
+                        cycle_counter <= '0;
+                    end else begin
+                        cycle_counter <= cycle_counter + 1'b1;
+                    end
+
+                    if (microsecond_elapsed) begin
+                        if (millisecond_elapsed) begin
+                            us_sub_max_reg <= 1'b0;
+                        end else begin
+                            us_sub_max_reg <= (us_sub_counter == 10'd998);
+                        end
+                    end
+
+                    if (millisecond_elapsed) begin
+                        if (second_elapsed) begin
+                            ms_sub_max_reg <= 1'b0;
+                        end else begin
+                            ms_sub_max_reg <= (ms_sub_counter == 10'd998);
+                        end
+                    end
                 end
             end
-
-            assign microsecond_elapsed = (cycle_counter >= CYCLE_COUNTER_WIDTH'(CYCLES_PER_US - 1));
         end
     endgenerate
 
@@ -148,15 +180,13 @@ module system_controller #(
         if (rst) begin
             us_sub_counter <= 10'h0;
         end else if (microsecond_elapsed) begin
-            if (us_sub_counter >= 10'd999) begin
+            if (millisecond_elapsed) begin
                 us_sub_counter <= 10'h0;
             end else begin
                 us_sub_counter <= us_sub_counter + 10'h1;
             end
         end
     end
-
-    assign millisecond_elapsed = microsecond_elapsed && (us_sub_counter >= 10'd999);
 
     always_ff @(posedge clk) begin
         if (rst) begin
@@ -170,15 +200,13 @@ module system_controller #(
         if (rst) begin
             ms_sub_counter <= 10'h0;
         end else if (millisecond_elapsed) begin
-            if (ms_sub_counter >= 10'd999) begin
+            if (second_elapsed) begin
                 ms_sub_counter <= 10'h0;
             end else begin
                 ms_sub_counter <= ms_sub_counter + 10'h1;
             end
         end
     end
-
-    assign second_elapsed = millisecond_elapsed && (ms_sub_counter >= 10'd999);
 
     always_ff @(posedge clk) begin
         if (rst) begin
