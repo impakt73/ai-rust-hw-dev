@@ -136,6 +136,61 @@ Stats are currently implemented for:
 - `ecp5_icepi_zero`
 - `artix7_alchitry_au`
 
+## Detailed SDF timing path analysis
+
+nextpnr's built-in timing report prints only the single worst path per clock
+domain. For ECP5 timing closure work, `fpga_sdf_top_paths.py` reconstructs the
+post-route timing graph from a nextpnr SDF file and reports ranked endpoint
+paths, slack threshold counts, and optional per-module summaries. It uses the
+routed `INTERCONNECT`, `IOPATH`, and `SETUPHOLD` delays directly, so it does not
+require a Liberty library or OpenSTA installation.
+
+### Generate the ECP5 SDF
+
+Build or synthesize the target first, then replay nextpnr with `--sdf` to
+annotate the routed delays (the build makefile does not emit the SDF by
+default):
+
+```bash
+cd rtl/fpga
+make TARGET=ecp5_icepi_zero
+
+nextpnr-ecp5 --25k --package CABGA256 \
+  --json build/ecp5_icepi_zero/riscv_fpga.json \
+  --lpf ecp5_icepi_zero/ecp5_icepi_zero.lpf \
+  --textcfg /tmp/ecp5_icepi_zero_sdf.config \
+  --freq 50 \
+  --sdc "$(pwd)/ecp5_icepi_zero/timing_async.sdc" \
+  --sdf build/ecp5_icepi_zero/riscv_fpga.sdf
+```
+
+### Report top paths and thresholds
+
+`sys_clk` at 100 MHz (10 ns period) is the default analysis target:
+
+```bash
+cd rtl/fpga
+python3 fpga_sdf_top_paths.py
+```
+
+Useful options:
+
+```bash
+python3 fpga_sdf_top_paths.py \
+  --sdf build/ecp5_icepi_zero/riscv_fpga.sdf \
+  --clock-pattern sys_clk \
+  --period-ns 10.0 \
+  --top 100 \
+  --slack-less-than 2.0 \
+  --module-summary
+```
+
+The ranked list reports the worst path per unique timing endpoint pin. Slack
+thresholds count unique endpoint pins and unique endpoint cells separately
+because a single flip-flop can have several constrained data pins (`M`, `DI`,
+`CE`, `LSR`). The script uses worst-case (max) SDF delay values and checks setup
+paths only; hold and cross-domain paths remain in nextpnr's normal reporting.
+
 ## Files
 
 - **`common/fpga_common_top.sv`** — Shared FPGA integration wrapper used by the UART-backed board targets
@@ -145,6 +200,7 @@ Stats are currently implemented for:
 - **`gowin_tang_primer_25k/`** — Gowin bring-up target and batch-flow collateral
 - **`Makefile`** — Common build entry point for all supported targets
 - **`fpga_design_stats.py`** — Normalized timing/utilization summary generator
+- **`fpga_sdf_top_paths.py`** — Ranked SDF timing endpoint and threshold report generator
 
 ## Common commands
 
