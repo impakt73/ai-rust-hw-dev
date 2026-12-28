@@ -65,9 +65,11 @@ module registered_bus #(
     logic                                            pending_req_we;
     logic [1:0]                                      pending_req_size;
 
-    logic                                            decoded_req_valid;
     logic [SLAVE_IDX_W-1:0]                          decoded_slave_idx;
     logic                                            decoded_slave_valid;
+    logic [NUM_SLAVES-1:0]                           decoded_slave_oh;
+    logic [NUM_SLAVES-1:0]                           slave_req_load_vec;
+    logic [3:0]                                      selected_master_addr_nibble;
 
     logic [NUM_SLAVES-1:0]                           slave_response_pending;
     logic [NUM_SLAVES*MASTER_IDX_W-1:0]              slave_response_master_idx;
@@ -76,6 +78,8 @@ module registered_bus #(
     logic [MASTER_IDX_W-1:0]                         selected_master_idx;
     logic                                            selected_resp_slave_valid;
     logic [SLAVE_IDX_W-1:0]                          selected_resp_slave_idx;
+    logic [MASTER_IDX_W-1:0]                         selected_resp_master_idx;
+    logic [MASTER_IDX_W-1:0]                         next_selected_resp_master_idx;
     logic [SLAVE_IDX_W-1:0]                          active_slave_req_idx;
     logic [MASTER_IDX_W-1:0]                         active_master_resp_idx;
 
@@ -88,10 +92,6 @@ module registered_bus #(
 
     logic                                            master_select_load;
     logic                                            master_req_accept;
-    logic                                            decode_load;
-    logic                                            issue_decoded_valid;
-    logic                                            issue_decoded_slave_valid;
-    logic [SLAVE_IDX_W-1:0]                          issue_decoded_slave_idx;
     logic                                            slave_req_load;
     logic                                            slave_req_accept;
     logic                                            unmapped_req_accept;
@@ -100,7 +100,9 @@ module registered_bus #(
     logic                                            master_resp_accept;
     logic                                            slave_req_output_active;
     logic                                            master_resp_output_active;
-    logic [MASTER_IDX_W-1:0]                         selected_resp_master_idx;
+    logic                                            unmapped_req_ready_cond;
+    logic                                            slave_resp_ready;
+    logic [31:0]                                     selected_slave_rdata;
     genvar                                           master_idx;
     genvar                                           slave_idx;
 
@@ -126,10 +128,9 @@ module registered_bus #(
     assign slave_mem_a_we = slave_mem_a_we_r;
     assign slave_mem_a_valid = slave_mem_a_valid_r;
 
-    assign slave_req_output_active = |slave_mem_a_valid_r;
-    assign master_resp_output_active = |master_mem_d_valid_r;
-    assign selected_resp_master_idx =
-        slave_response_master_idx[(selected_resp_slave_idx*MASTER_IDX_W) +: MASTER_IDX_W];
+    assign next_selected_resp_master_idx =
+        slave_response_master_idx[(next_selected_resp_slave_idx*MASTER_IDX_W) +: MASTER_IDX_W];
+    assign selected_slave_rdata = slave_mem_d_rdata_int[selected_resp_slave_idx];
 
     always_comb begin
         next_selected_master_idx = '0;
@@ -144,6 +145,9 @@ module registered_bus #(
         end
     end
 
+    assign selected_master_addr_nibble =
+        master_mem_a_addr_int[selected_master_idx][31:28];
+
     always_comb begin
         next_decoded_slave_idx = '0;
         next_decoded_slave_valid = 1'b0;
@@ -151,7 +155,7 @@ module registered_bus #(
         for (int unsigned slave_idx = 0; slave_idx < NUM_SLAVES; slave_idx++) begin
             if (!next_decoded_slave_valid
                 && (slave_addr_size_int[slave_idx] != 32'h0)
-                && (pending_req_addr[31:28] == slave_base_addr_int[slave_idx][31:28])) begin
+                && (selected_master_addr_nibble == slave_base_addr_int[slave_idx][31:28])) begin
                 next_decoded_slave_idx = SLAVE_IDX_W'(slave_idx);
                 next_decoded_slave_valid = 1'b1;
             end
@@ -174,22 +178,6 @@ module registered_bus #(
     end
 
     always_comb begin
-        issue_decoded_valid = 1'b0;
-        issue_decoded_slave_valid = 1'b0;
-        issue_decoded_slave_idx = '0;
-
-        if (decoded_req_valid) begin
-            issue_decoded_valid = 1'b1;
-            issue_decoded_slave_valid = decoded_slave_valid;
-            issue_decoded_slave_idx = decoded_slave_idx;
-        end else if (decode_load) begin
-            issue_decoded_valid = 1'b1;
-            issue_decoded_slave_valid = next_decoded_slave_valid;
-            issue_decoded_slave_idx = next_decoded_slave_idx;
-        end
-    end
-
-    always_comb begin
         master_mem_a_ready = '0;
         slave_mem_d_ready = '0;
 
@@ -197,37 +185,47 @@ module registered_bus #(
             master_mem_a_ready[selected_master_idx] = 1'b1;
         end
 
-        if (selected_resp_slave_valid && !master_resp_output_active && !unmapped_req_accept) begin
+        if (slave_resp_ready) begin
             slave_mem_d_ready[selected_resp_slave_idx] = 1'b1;
         end
     end
 
     assign master_select_load = !selected_master_valid && !pending_req_valid && next_selected_master_valid;
+    // Masters hold their address-channel valid high until ready handshakes
+    // (ready only asserts after the registered selection stage), so the
+    // selected master is already known-valid here; avoid re-muxing the master
+    // valid vector on the request-capture enable path.
     assign master_req_accept = selected_master_valid
-                               && !pending_req_valid
-                               && master_mem_a_valid[selected_master_idx];
+                               && !pending_req_valid;
 
-    assign decode_load = pending_req_valid && !decoded_req_valid && !slave_req_output_active;
+    always_comb begin
+        for (int unsigned slave_idx = 0; slave_idx < NUM_SLAVES; slave_idx++) begin
+            slave_req_load_vec[slave_idx] =
+                pending_req_valid && decoded_slave_valid && !slave_req_output_active &&
+                decoded_slave_oh[slave_idx] && !slave_response_pending[slave_idx];
+        end
+    end
 
-    assign slave_req_load = pending_req_valid
-                            && issue_decoded_valid
-                            && issue_decoded_slave_valid
-                            && !slave_req_output_active
-                            && !slave_response_pending[issue_decoded_slave_idx];
+    assign slave_req_load = |slave_req_load_vec;
     assign slave_req_accept = slave_req_output_active && slave_mem_a_ready[active_slave_req_idx];
 
-    assign unmapped_req_accept = pending_req_valid
-                                 && issue_decoded_valid
-                                 && !issue_decoded_slave_valid
-                                 && !master_resp_output_active;
+    assign unmapped_req_accept = unmapped_req_ready_cond && !master_resp_output_active;
+
+    // selected_resp_slave_valid only becomes set after a pending slave response
+    // was observed valid, and slaves must hold valid/payload until the ready
+    // handshake. Do not re-select slave_mem_d_valid here; that removes the long
+    // slave-valid -> registered_bus response-capture combinational path.
+    assign unmapped_req_ready_cond = pending_req_valid
+                                     && !decoded_slave_valid
+                                     && !slave_req_output_active;
+    assign slave_resp_ready = selected_resp_slave_valid
+                              && !master_resp_output_active
+                              && !unmapped_req_ready_cond;
 
     assign resp_select_load = !selected_resp_slave_valid
                               && !master_resp_output_active
                               && next_selected_resp_slave_valid;
-    assign slave_resp_accept = selected_resp_slave_valid
-                               && !master_resp_output_active
-                               && !unmapped_req_accept
-                               && slave_mem_d_valid[selected_resp_slave_idx];
+    assign slave_resp_accept = slave_resp_ready;
     assign master_resp_accept = master_resp_output_active
                                 && master_mem_d_ready[active_master_resp_idx];
 
@@ -235,12 +233,28 @@ module registered_bus #(
         if (rst) begin
             selected_master_valid <= 1'b0;
             pending_req_valid <= 1'b0;
-            decoded_req_valid <= 1'b0;
+            decoded_slave_valid <= 1'b0;
+            decoded_slave_idx <= '0;
+            decoded_slave_oh <= '0;
             selected_resp_slave_valid <= 1'b0;
             slave_response_pending <= '0;
             master_mem_d_valid_r <= '0;
+            master_resp_output_active <= 1'b0;
             slave_mem_a_valid_r <= '0;
+            slave_req_output_active <= 1'b0;
         end else begin
+            if (slave_resp_accept || unmapped_req_accept) begin
+                master_resp_output_active <= 1'b1;
+            end else if (master_resp_accept) begin
+                master_resp_output_active <= 1'b0;
+            end
+
+            if (slave_req_load) begin
+                slave_req_output_active <= 1'b1;
+            end else if (slave_req_accept) begin
+                slave_req_output_active <= 1'b0;
+            end
+
             if (master_select_load) begin
                 selected_master_valid <= 1'b1;
                 selected_master_idx <= next_selected_master_idx;
@@ -255,53 +269,84 @@ module registered_bus #(
                 pending_req_wdata <= master_mem_a_wdata_int[selected_master_idx];
                 pending_req_we <= master_mem_a_we[selected_master_idx];
                 pending_req_size <= master_mem_a_size_int[selected_master_idx];
+                decoded_slave_valid <= next_decoded_slave_valid;
+                decoded_slave_idx <= next_decoded_slave_idx;
+                decoded_slave_oh <= '0;
+                for (int unsigned slave_idx = 0; slave_idx < NUM_SLAVES; slave_idx++) begin
+                    if (next_decoded_slave_valid &&
+                        (next_decoded_slave_idx == SLAVE_IDX_W'(slave_idx))) begin
+                        decoded_slave_oh[slave_idx] <= 1'b1;
+                    end
+                end
             end
 
-            if (decode_load) begin
-                decoded_req_valid <= 1'b1;
-                decoded_slave_idx <= next_decoded_slave_idx;
-                decoded_slave_valid <= next_decoded_slave_valid;
+            if (pending_req_valid && !slave_req_output_active) begin
+                // Payload registers are ignored until valid_r is asserted for the
+                // selected slave; refresh all slaves from local enable state so
+                // the long decode/response-pending check only gates valid_r.
+                for (int unsigned slave_idx = 0; slave_idx < NUM_SLAVES; slave_idx++) begin
+                    slave_mem_a_addr_int[slave_idx] <= pending_req_addr;
+                    slave_mem_a_wdata_int[slave_idx] <= pending_req_wdata;
+                    slave_mem_a_we_r[slave_idx] <= pending_req_we;
+                    slave_mem_a_size_int[slave_idx] <= pending_req_size;
+                end
             end
 
             if (slave_req_load) begin
-                active_slave_req_idx <= issue_decoded_slave_idx;
-                slave_mem_a_addr_int[issue_decoded_slave_idx] <= pending_req_addr;
-                slave_mem_a_wdata_int[issue_decoded_slave_idx] <= pending_req_wdata;
-                slave_mem_a_we_r[issue_decoded_slave_idx] <= pending_req_we;
-                slave_mem_a_size_int[issue_decoded_slave_idx] <= pending_req_size;
-                slave_mem_a_valid_r[issue_decoded_slave_idx] <= 1'b1;
+                active_slave_req_idx <= decoded_slave_idx;
+                for (int unsigned slave_idx = 0; slave_idx < NUM_SLAVES; slave_idx++) begin
+                    if (slave_req_load_vec[slave_idx]) begin
+                        slave_mem_a_valid_r[slave_idx] <= 1'b1;
+                    end
+                end
             end
 
             if (slave_req_accept) begin
                 pending_req_valid <= 1'b0;
-                decoded_req_valid <= 1'b0;
-                slave_mem_a_valid_r[active_slave_req_idx] <= 1'b0;
-                slave_response_pending[active_slave_req_idx] <= 1'b1;
-                slave_response_master_idx[(active_slave_req_idx*MASTER_IDX_W) +: MASTER_IDX_W] <=
-                    pending_req_master_idx;
-            end else if (unmapped_req_accept) begin
+                for (int unsigned slave_idx = 0; slave_idx < NUM_SLAVES; slave_idx++) begin
+                    if (active_slave_req_idx == SLAVE_IDX_W'(slave_idx)) begin
+                        slave_mem_a_valid_r[slave_idx] <= 1'b0;
+                        slave_response_pending[slave_idx] <= 1'b1;
+                        slave_response_master_idx[(slave_idx*MASTER_IDX_W) +: MASTER_IDX_W] <=
+                            pending_req_master_idx;
+                    end
+                end
+            end
+
+            if (unmapped_req_accept) begin
                 pending_req_valid <= 1'b0;
-                decoded_req_valid <= 1'b0;
                 active_master_resp_idx <= pending_req_master_idx;
-                master_mem_d_rdata_int[pending_req_master_idx] <= 32'h0;
-                master_mem_d_valid_r[pending_req_master_idx] <= 1'b1;
+                for (int unsigned master_idx = 0; master_idx < NUM_MASTERS; master_idx++) begin
+                    if (pending_req_master_idx == MASTER_IDX_W'(master_idx)) begin
+                        master_mem_d_rdata_int[master_idx] <= 32'h0;
+                        master_mem_d_valid_r[master_idx] <= 1'b1;
+                    end
+                end
             end
 
             if (resp_select_load) begin
                 selected_resp_slave_valid <= 1'b1;
                 selected_resp_slave_idx <= next_selected_resp_slave_idx;
+                selected_resp_master_idx <= next_selected_resp_master_idx;
             end else if (slave_resp_accept) begin
                 selected_resp_slave_valid <= 1'b0;
             end
 
             if (slave_resp_accept) begin
                 active_master_resp_idx <= selected_resp_master_idx;
-                master_mem_d_rdata_int[selected_resp_master_idx] <=
-                    slave_mem_d_rdata_int[selected_resp_slave_idx];
-                master_mem_d_valid_r[selected_resp_master_idx] <= 1'b1;
+                for (int unsigned master_idx = 0; master_idx < NUM_MASTERS; master_idx++) begin
+                    if (selected_resp_master_idx == MASTER_IDX_W'(master_idx)) begin
+                        master_mem_d_rdata_int[master_idx] <= selected_slave_rdata;
+                        master_mem_d_valid_r[master_idx] <= 1'b1;
+                    end
+                end
                 slave_response_pending[selected_resp_slave_idx] <= 1'b0;
             end else if (master_resp_accept) begin
-                master_mem_d_valid_r[active_master_resp_idx] <= 1'b0;
+                for (int unsigned master_idx = 0; master_idx < NUM_MASTERS; master_idx++) begin
+                    if (active_master_resp_idx == MASTER_IDX_W'(master_idx)) begin
+                        master_mem_d_valid_r[master_idx] <= 1'b0;
+                    end
+                end
             end
         end
     end
