@@ -78,7 +78,7 @@ module host_bus_tx (
 
         case (state)
             STATE_IDLE: begin
-                if (packet_valid && packet_ready && packet_start) begin
+                if (packet_valid && packet_start) begin
                     next_state = STATE_TX_CTRL0;
                 end
             end
@@ -102,7 +102,7 @@ module host_bus_tx (
             end
 
             STATE_WAIT_BEAT: begin
-                if (packet_valid && packet_ready && !packet_start) begin
+                if (packet_valid && !packet_start) begin
                     next_state = STATE_TX_DATA_0;
                 end
             end
@@ -161,7 +161,7 @@ module host_bus_tx (
         end else begin
             state <= next_state;
 
-            if (state == STATE_IDLE && packet_valid && packet_ready && packet_start) begin
+            if (state == STATE_IDLE && packet_valid && packet_start) begin
                 packet_type_reg         <= packet_req ? 4'b0000 : 4'b0011;
                 packet_we_reg           <= packet_we;
                 packet_size_reg         <= packet_size;
@@ -182,7 +182,7 @@ module host_bus_tx (
                 beat_data_reg       <= packet_data;
             end
 
-            if (state == STATE_WAIT_BEAT && packet_valid && packet_ready && !packet_start) begin
+            if (state == STATE_WAIT_BEAT && packet_valid && !packet_start) begin
                 beat_data_reg <= packet_data;
             end
 
@@ -216,12 +216,12 @@ module host_bus_tx (
         if (rst) begin
             // no-op
         end else begin
-            if (state == STATE_IDLE && packet_valid && packet_ready && packet_start &&
+            if (state == STATE_IDLE && packet_valid && packet_start &&
                 ((packet_req && packet_we) || (!packet_req && !packet_we))) begin
                 assert (packet_last == (packet_burst_len_m1 == 16'h0000))
                     else $error("host_bus_tx: packet_last does not match burst_len on first beat");
             end
-            if (state == STATE_WAIT_BEAT && packet_valid && packet_ready && !packet_start) begin
+            if (state == STATE_WAIT_BEAT && packet_valid && !packet_start) begin
                 assert (packet_last == (beats_remaining_reg == 17'd1))
                     else $error("host_bus_tx: packet_last does not match beats_remaining_reg");
             end

@@ -50,7 +50,7 @@ module host_bus_rx (
     logic [15:0] packet_burst_len_m1_reg;
     logic [31:0] packet_base_addr_reg;
 
-    logic [2:0]  beat_bytes_reg;
+    logic [1:0]  beat_last_idx_reg;
     logic [16:0] burst_len_reg;
     logic [16:0] beats_remaining_reg;
     logic [1:0]  beat_byte_idx_reg;
@@ -92,7 +92,7 @@ module host_bus_rx (
     assign packet_dst_fixed    = packet_dst_fixed_reg;
     assign packet_burst_len_m1 = packet_burst_len_m1_reg;
     assign packet_base_addr    = packet_base_addr_reg;
-    assign packet_data         = out_data_reg;
+    assign packet_data         = payload_enabled ? out_data_reg : 32'h0000_0000;
 
     // Single-beat output buffering: stop byte intake while waiting packet_ready.
     assign rx_ready = !out_valid_reg;
@@ -101,7 +101,7 @@ module host_bus_rx (
         if (rst) begin
             state <= STATE_IDLE;
 
-            beat_bytes_reg      <= 3'd1;
+            beat_last_idx_reg   <= 2'd0;
             burst_len_reg       <= 17'd0;
             beats_remaining_reg <= 17'd0;
             beat_byte_idx_reg   <= 2'd0;
@@ -178,7 +178,7 @@ module host_bus_rx (
                         endcase
 
                         burst_len_local = {1'b0, packet_burst_len_m1_reg} + 17'd1;
-                        beat_bytes_reg      <= beat_bytes_local;
+                        beat_last_idx_reg   <= beat_bytes_local[1:0] - 2'd1;
                         burst_len_reg       <= burst_len_local;
                         beats_remaining_reg <= burst_len_local;
                         beat_byte_idx_reg   <= 2'd0;
@@ -189,7 +189,6 @@ module host_bus_rx (
                             out_valid_reg <= 1'b1;
                             out_start_reg <= 1'b1;
                             out_last_reg  <= 1'b1;
-                            out_data_reg  <= 32'h0000_0000;
                             state <= STATE_IDLE;
                         end else begin
                             state <= STATE_PAYLOAD;
@@ -198,7 +197,7 @@ module host_bus_rx (
 
                     STATE_PAYLOAD: begin
                         beat_accum_reg <= beat_word_with_byte;
-                        beat_done = ({1'b0, beat_byte_idx_reg} == (beat_bytes_reg - 3'd1));
+                        beat_done = (beat_byte_idx_reg == beat_last_idx_reg);
 
                         if (beat_done) begin
                             is_last_beat = (beats_remaining_reg == 17'd1);
