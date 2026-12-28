@@ -422,14 +422,14 @@ module host_bus_interface (
 
                 HOST_WRITE_D: begin
                     if (host_d_handshake) begin
+                        host_beats_remaining <= host_beats_remaining - 17'd1;
+                        if (!host_addr_fixed) begin
+                            host_curr_addr <= host_next_addr;
+                            host_next_addr <= host_next_addr_advance;
+                        end
                         if (host_last_beat) begin
                             host_state <= HOST_WRITE_RESP;
                         end else begin
-                            host_beats_remaining <= host_beats_remaining - 17'd1;
-                            if (!host_addr_fixed) begin
-                                host_curr_addr <= host_next_addr;
-                                host_next_addr <= host_next_addr_advance;
-                            end
                             host_state <= HOST_WRITE_WAIT;
                         end
                     end
@@ -467,23 +467,27 @@ module host_bus_interface (
                         tx_slice_burst_len_m1 <= host_req_burst_len_m1;
                         tx_slice_base_addr    <= host_req_base_addr;
                         tx_slice_data         <= host_mem_d_rdata;
+                        // Advance the next-beat address/counter when the read
+                        // data is captured instead of waiting on the TX
+                        // backpressure handshake; state still holds in
+                        // HOST_READ_TX until TX accepts the beat. Update the
+                        // payload unconditionally so the last-beat compare only
+                        // drives tx_slice_last and the state transition.
+                        host_read_first_beat  <= 1'b0;
+                        host_beats_remaining <= host_beats_remaining - 17'd1;
+                        if (!host_addr_fixed) begin
+                            host_curr_addr <= host_next_addr;
+                            host_next_addr <= host_next_addr_advance;
+                        end
                         host_state <= HOST_READ_TX;
                     end
                 end
 
                 HOST_READ_TX: begin
                     if (tx_output_handshake) begin
-                        if (host_read_first_beat) begin
-                            host_read_first_beat <= 1'b0;
-                        end
-                        if (host_last_beat) begin
+                        if (tx_slice_last) begin
                             host_state <= HOST_IDLE;
                         end else begin
-                            host_beats_remaining <= host_beats_remaining - 17'd1;
-                            if (!host_addr_fixed) begin
-                                host_curr_addr <= host_next_addr;
-                                host_next_addr <= host_next_addr_advance;
-                            end
                             host_state <= HOST_READ_A;
                         end
                     end

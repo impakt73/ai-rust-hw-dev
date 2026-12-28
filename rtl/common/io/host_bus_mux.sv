@@ -117,11 +117,17 @@ module host_bus_mux (
             pending_resp_valid <= 1'b0;
         end else begin
             if (cpu_a_handshake) begin
+                pending_req_valid <= 1'b1;
+            end
+
+            // Capture the request payload whenever the local buffer is free;
+            // valid only becomes visible on the cpu_a_handshake edge, so the
+            // payload does not need the long upstream valid/interrupt path.
+            if (cpu_mem_a_ready) begin
                 pending_req_addr <= cpu_mem_a_addr;
                 pending_req_wdata <= cpu_mem_a_wdata;
                 pending_req_we <= cpu_mem_a_we;
                 pending_req_size <= cpu_mem_a_size;
-                pending_req_valid <= 1'b1;
             end
 
             if (sys_a_handshake) begin
