@@ -57,6 +57,9 @@ module bus_cdc_bridge #(
     logic                       d_cdc_dst_ready;
     logic [DATA_WIDTH-1:0]      d_cdc_dst_payload;
 
+    logic [A_CHANNEL_WIDTH-1:0] periph_a_out_payload;
+    logic [DATA_WIDTH-1:0]      sys_d_out_payload;
+
     initial begin
         if (ADDR_WIDTH < 1) begin
             $fatal(1, "bus_cdc_bridge: ADDR_WIDTH must be >= 1, got %0d", ADDR_WIDTH);
@@ -91,7 +94,6 @@ module bus_cdc_bridge #(
         if (sys_rst) begin
             sys_a_src_valid <= 1'b0;
             sys_mem_a_ready <= 1'b1;
-            sys_mem_d_valid <= 1'b0;
         end else begin
             if (sys_a_enqueue) begin
                 sys_a_src_payload <= {sys_mem_a_addr, sys_mem_a_wdata, sys_mem_a_we, sys_mem_a_size};
@@ -99,37 +101,14 @@ module bus_cdc_bridge #(
 
             sys_a_src_valid <= sys_a_src_next_valid;
             sys_mem_a_ready <= !sys_a_src_next_valid;
-
-            if (d_cdc_dst_valid && d_cdc_dst_ready) begin
-                sys_mem_d_rdata <= d_cdc_dst_payload;
-                sys_mem_d_valid <= 1'b1;
-            end else if (sys_mem_d_valid && sys_mem_d_ready) begin
-                sys_mem_d_valid <= 1'b0;
-            end
         end
     end
 
-    assign a_cdc_dst_ready = !periph_mem_a_valid || periph_mem_a_ready;
-    assign d_cdc_dst_ready = !sys_mem_d_valid || sys_mem_d_ready;
-
     always_ff @(posedge periph_clk) begin
         if (periph_rst) begin
-            periph_mem_a_valid <= 1'b0;
             periph_d_src_valid <= 1'b0;
             periph_mem_d_ready <= 1'b1;
         end else begin
-            if (a_cdc_dst_valid && a_cdc_dst_ready) begin
-                {
-                    periph_mem_a_addr,
-                    periph_mem_a_wdata,
-                    periph_mem_a_we,
-                    periph_mem_a_size
-                } <= a_cdc_dst_payload;
-                periph_mem_a_valid <= 1'b1;
-            end else if (periph_mem_a_valid && periph_mem_a_ready) begin
-                periph_mem_a_valid <= 1'b0;
-            end
-
             if (periph_d_enqueue) begin
                 periph_d_src_payload <= periph_mem_d_rdata;
             end
@@ -138,6 +117,43 @@ module bus_cdc_bridge #(
             periph_mem_d_ready <= !periph_d_src_next_valid;
         end
     end
+
+    assign {
+        periph_mem_a_addr,
+        periph_mem_a_wdata,
+        periph_mem_a_we,
+        periph_mem_a_size
+    } = periph_a_out_payload;
+    assign sys_mem_d_rdata = sys_d_out_payload;
+
+    // Destination-side skid buffers register the ready path and add a second
+    // elastic entry, decoupling the CDC handshake from downstream ready/valid
+    // backpressure without sacrificing same-cycle drain/refill throughput.
+    skid_buffer #(
+        .WIDTH(A_CHANNEL_WIDTH)
+    ) u_periph_a_dst_skid (
+        .clk(periph_clk),
+        .rst(periph_rst),
+        .in_valid(a_cdc_dst_valid),
+        .in_data(a_cdc_dst_payload),
+        .in_ready(a_cdc_dst_ready),
+        .out_valid(periph_mem_a_valid),
+        .out_data(periph_a_out_payload),
+        .out_ready(periph_mem_a_ready)
+    );
+
+    skid_buffer #(
+        .WIDTH(DATA_WIDTH)
+    ) u_sys_d_dst_skid (
+        .clk(sys_clk),
+        .rst(sys_rst),
+        .in_valid(d_cdc_dst_valid),
+        .in_data(d_cdc_dst_payload),
+        .in_ready(d_cdc_dst_ready),
+        .out_valid(sys_mem_d_valid),
+        .out_data(sys_d_out_payload),
+        .out_ready(sys_mem_d_ready)
+    );
 
     assign periph_d_enqueue = periph_mem_d_valid && periph_mem_d_ready;
     assign periph_d_dequeue = periph_d_src_valid && d_cdc_src_ready;
