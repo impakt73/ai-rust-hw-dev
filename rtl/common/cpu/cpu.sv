@@ -253,6 +253,7 @@ module cpu #(
     logic [31:0] csr_mip;
     logic [31:0] csr_fcsr;
     logic        sync_trap_pending;
+    logic        sync_trap_pending_reg;
     logic [31:0] sync_trap_cause;
     logic [31:0] sync_trap_mtval;
     logic [31:0] enabled_pending_interrupts;
@@ -260,6 +261,12 @@ module cpu #(
     logic        interrupt_taken;
     logic [31:0] interrupt_cause;
     logic        wfi_active;
+    // Register external interrupt inputs locally so the interrupt/trap control
+    // cone starts from a local register instead of routing directly from the
+    // interrupt controller/peripheral fabric into CPU FSM and memory mux logic.
+    logic        msip_reg;
+    logic        mtip_reg;
+    logic        meip_reg;
     
     // Memory interface signals
     logic [31:0] formatted_load_data;
@@ -274,6 +281,8 @@ module cpu #(
     logic        dmem_we_internal;     // Data memory write enable
     logic [1:0]  dmem_size_internal;   // Data memory operation size
     logic        dmem_req_internal;    // Data memory request
+    logic [31:0] mem_addr_offset;
+    logic [31:0] mem_addr_sum;
     logic        mem_req_inflight;     // Address request accepted, waiting for data response
     logic        mem_a_handshake;
     logic        mem_d_handshake;
@@ -331,17 +340,28 @@ module cpu #(
     // CSR address comes directly from the decoder's registered immediate output.
     assign csr_addr = imm_i_reg[11:0];
     assign sync_trap_pending = !is_instruction_valid_reg || is_ecall_reg || is_ebreak_reg;
+    // The decoder flags and merged validity are stable by S_REG_READ_WAIT;
+    // register the trap-pending decision in S_REG_READ so the FSM/fetch-buffer
+    // control fanout starts from a local register instead of the decoder bank.
+    always_ff @(posedge clk) begin
+        if (rst)
+            sync_trap_pending_reg <= 1'b0;
+        else
+            sync_trap_pending_reg <= sync_trap_pending;
+    end
     assign sync_trap_cause = !is_instruction_valid_reg ? TRAP_CAUSE_ILLEGAL_INSTR :
                              is_ebreak_reg ? TRAP_CAUSE_BREAKPOINT :
                              TRAP_CAUSE_ECALL_MMODE;
     assign sync_trap_mtval = !is_instruction_valid_reg ? ir_reg : 32'h0;
     assign enabled_pending_interrupts = csr_mie & csr_mip;
     assign interrupt_pending = |enabled_pending_interrupts;
+    // Keep req_halt out of interrupt_taken so the halt gate does not feed the
+    // long interrupt -> WFI -> fetch/IR control cone. Callers already give
+    // req_halt explicit priority over interrupt entry.
     assign interrupt_taken =
         csr_mstatus[MSTATUS_MIE_BIT] &&
         interrupt_pending &&
-        !mem_req_inflight &&
-        !req_halt;
+        !mem_req_inflight;
 
     always_comb begin
         // Standard machine-level interrupt priority: MEI > MSI > MTI.
@@ -369,11 +389,23 @@ module cpu #(
         if (rst) begin
             wfi_active <= 1'b0;
         end else begin
-            if (current_state == S_REG_READ_WAIT && is_wfi_reg && !sync_trap_pending)
+            if (current_state == S_REG_READ_WAIT && is_wfi_reg && !sync_trap_pending_reg)
                 wfi_active <= 1'b1;
 
             if (interrupt_taken || req_halt)
                 wfi_active <= 1'b0;
+        end
+    end
+
+    always_ff @(posedge clk) begin
+        if (rst) begin
+            msip_reg <= 1'b0;
+            mtip_reg <= 1'b0;
+            meip_reg <= 1'b0;
+        end else begin
+            msip_reg <= msip;
+            mtip_reg <= mtip;
+            meip_reg <= meip;
         end
     end
     
@@ -459,10 +491,11 @@ module cpu #(
         end else begin
             if (alu_out_write) begin
                 // S_MEM_ADDR still needs the address register updated in a single state so the
-                // following MEM_READ/MEM_WRITE state can use it immediately. The ALU now
-                // registers its payload outputs, so the address add remains direct here.
+                // following MEM_READ/MEM_WRITE state can use it immediately. Compute the
+                // address from a dedicated registered operand/offset mux rather than the
+                // shared execute ALU operand mux (which depends on current_state).
                 if (current_state == S_MEM_ADDR)
-                    alu_out_reg <= alu_a + alu_b;
+                    alu_out_reg <= mem_addr_sum;
                 else
                     alu_out_reg <= alu_data;
             end
@@ -578,11 +611,16 @@ module cpu #(
     // RV32C Fetch Buffer Module Instantiation (with integrated decompressor)
     // ============================================================
     
-    assign control_flow_redirect = (current_state == S_BRANCH && take_branch) ||
-                                   (current_state == S_WRITEBACK && jump_reg) ||
-                                   csr_trap_entry ||
-                                   csr_trap_return;
-    assign invalidate_fetch_buffer = pc_write && control_flow_redirect;
+    assign control_flow_redirect =
+        (current_state == S_BRANCH && take_branch) ||
+        (current_state == S_WRITEBACK && jump_reg) ||
+        (current_state == S_FETCH && !req_halt && interrupt_taken) ||
+        (current_state == S_REG_READ_WAIT &&
+         (sync_trap_pending_reg || is_mret_reg));
+    // All four redirect cases already assert pc_write in their state, so the
+    // fetch-buffer invalidation does not need a separate pc_write combinational
+    // fanin.
+    assign invalidate_fetch_buffer = control_flow_redirect;
 
     // Instantiate fetch buffer module
     // Note: The fetch buffer consumes staged D-channel response data, registers
@@ -612,16 +650,34 @@ module cpu #(
     logic [31:0] next_pc_value;
     
     always_comb begin
-        next_pc_value = instr_pc_next_reg;  // Sequential fall-through for current instruction
+        next_pc_value = instr_pc_next_reg;
 
-        if (current_state == S_BOOT)
-            next_pc_value = boot_addr;
-        else if (csr_trap_entry)
-            next_pc_value = csr_mtvec;
-        else if (csr_trap_return)
-            next_pc_value = csr_mepc;
-        else if (control_flow_redirect)
-            next_pc_value = control_target_reg;
+        case (current_state)
+            S_BOOT: begin
+                next_pc_value = boot_addr;
+            end
+            S_FETCH: begin
+                if (!req_halt && interrupt_taken)
+                    next_pc_value = csr_mtvec;
+            end
+            S_REG_READ_WAIT: begin
+                if (sync_trap_pending_reg)
+                    next_pc_value = csr_mtvec;
+                else if (is_mret_reg)
+                    next_pc_value = csr_mepc;
+            end
+            S_BRANCH: begin
+                if (take_branch)
+                    next_pc_value = control_target_reg;
+            end
+            S_WRITEBACK: begin
+                if (jump_reg)
+                    next_pc_value = control_target_reg;
+            end
+            default: begin
+                next_pc_value = instr_pc_next_reg;
+            end
+        endcase
     end
 
     assign pc_increment = pc_inc_2 ? 32'd2 : 32'd4;
@@ -694,7 +750,7 @@ module cpu #(
             // S_REG_READ_WAIT: BRAM data is now visible on the module outputs
             // Uses opcode_reg (captured in S_DECODE) to determine next state
             S_REG_READ_WAIT: begin
-                if (sync_trap_pending) begin
+                if (sync_trap_pending_reg) begin
                     next_state = S_FETCH;
                 end else begin
                     // Now register file data is available, proceed based on instruction type
@@ -861,16 +917,27 @@ module cpu #(
                 pc_write = boot && !req_halt;
 
             S_FETCH: begin
-                if (interrupt_taken) begin
+                // Do not launch a new fetch request on an interrupt-trap cycle,
+                // but let an already-ready fetch-buffer instruction be consumed
+                // independently of interrupt_taken. On trap entry
+                // control_flow_redirect invalidates the fetch buffer, so the
+                // stale ir_reg value is overwritten by the handler fetch. This
+                // keeps the interrupt/trap control cone off ir_write.
+                if (!req_halt && !wfi_active) begin
+                    if (!interrupt_taken)
+                        imem_req_internal = !imem_data_staging_valid;
+                    if (fetch_instruction_ready)
+                        ir_write = 1'b1;
+                end
+                if (req_halt) begin
+                    // Next-state logic sends the CPU to S_HALT; leave PC/trap
+                    // state untouched and suppress fetch/trap actions.
+                end else if (interrupt_taken) begin
                     pc_write = 1'b1;
                     csr_trap_entry = 1'b1;
                     csr_trap_mepc = pc;
                     csr_trap_mcause = interrupt_cause;
                     csr_trap_mtval = 32'h0;
-                end else if (!wfi_active) begin
-                    imem_req_internal = !req_halt && !imem_data_staging_valid;
-                    if (fetch_instruction_ready)
-                        ir_write = 1'b1;
                 end
             end
             
@@ -886,10 +953,11 @@ module cpu #(
             end
 
             S_REG_READ: begin
-                // CSR software reads return through a registered csr_rdata path in the
-                // CSR file. S_DECODE_WAIT presents the CSR address, the read data
-                // becomes available one cycle later, and S_REG_READ latches that old
-                // value before any write side effect in S_CSR.
+                // CSR software reads use a registered one-hot address decode in the
+                // CSR file followed by a combinational read mux. S_DECODE_WAIT
+                // presents the CSR address, the decoded select becomes available one
+                // cycle later, and S_REG_READ latches that old value before any write
+                // side effect in S_CSR.
                 if (is_csr_reg)
                     csr_rdata_write = 1'b1;
             end
@@ -906,7 +974,7 @@ module cpu #(
                     fb_reg_write = 1'b1;
                     fc_reg_write = 1'b1;  // Always read rs3 for fused multiply-add
                 end
-                if (sync_trap_pending) begin
+                if (sync_trap_pending_reg) begin
                     pc_write = 1'b1;
                     csr_trap_entry = 1'b1;
                     csr_trap_mepc = instr_pc_reg;
@@ -1127,6 +1195,18 @@ module cpu #(
         end
     end
 
+    // Dedicated memory-address calculation path: operands depend only on
+    // registered decode/operand values, never on the FSM state decode.
+    always_comb begin
+        if (is_amo_reg || is_lr_reg || is_sc_reg)
+            mem_addr_offset = 32'h0;
+        else if (mem_write_reg || is_fp_store_reg)
+            mem_addr_offset = imm_s_reg;
+        else
+            mem_addr_offset = imm_i_reg;
+    end
+    assign mem_addr_sum = a_reg + mem_addr_offset;
+
     // ALU source selection (multi-cycle: uses registered operands and control)
     always_comb begin
         // Default sources
@@ -1210,9 +1290,9 @@ module cpu #(
         .trap_mcause_in(csr_trap_mcause),
         .trap_mtval_in(csr_trap_mtval),
         .trap_return(csr_trap_return),
-        .msip(msip),
-        .mtip(mtip),
-        .meip(meip),
+        .msip(msip_reg),
+        .mtip(mtip_reg),
+        .meip(meip_reg),
         .fp_fflags_in(fpu_fflags),
         .fp_fflags_we(current_state == S_WRITEBACK && (fp_reg_write_reg || fp_to_int_reg)),
         .csr_rdata(csr_rdata),
@@ -1327,28 +1407,29 @@ module cpu #(
     // address channel based on FSM state.
     
     always_comb begin
-        // Default: instruction fetch (S_FETCH state)
-        if (imem_req_internal) begin
+        // Default: no request.
+        mem_a_addr  = 32'h0;
+        mem_a_wdata = 32'h0;
+        mem_a_we    = 1'b0;
+        mem_a_size  = 2'b00;
+        mem_a_valid = 1'b0;
+
+        // Data accesses take priority in the mux so interrupt/trap fetch
+        // suppression on imem_req_internal cannot create a combinational path
+        // into the data-channel address/we/wdata payloads.
+        if (dmem_req_internal) begin
+            mem_a_addr  = dmem_addr_internal;
+            mem_a_wdata = dmem_wdata_internal;
+            mem_a_we    = dmem_we_internal;
+            mem_a_size  = dmem_size_internal;
+            mem_a_valid = !mem_req_inflight;
+        end else if (imem_req_internal) begin
             // Instruction fetch: read from PC, no write
             mem_a_addr  = imem_addr_internal;
             mem_a_wdata = 32'h0;
             mem_a_we    = 1'b0;
             mem_a_size  = 2'b10; // Always word-sized for instructions
             mem_a_valid = !mem_req_inflight;
-        end else if (dmem_req_internal) begin
-            // Data access: use data memory signals
-            mem_a_addr  = dmem_addr_internal;
-            mem_a_wdata = dmem_wdata_internal;
-            mem_a_we    = dmem_we_internal;
-            mem_a_size  = dmem_size_internal;
-            mem_a_valid = !mem_req_inflight;
-        end else begin
-            // No memory request: drive defaults
-            mem_a_addr  = 32'h0;
-            mem_a_wdata = 32'h0;
-            mem_a_we    = 1'b0;
-            mem_a_size  = 2'b00;
-            mem_a_valid = 1'b0;
         end
     end
     
