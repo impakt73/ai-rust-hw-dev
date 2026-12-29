@@ -240,8 +240,19 @@ fn test_cpu_fetch_stages_d_channel_response_before_decode() {
     clock_cycle!(dut);
 
     assert_eq!(
+        dut.debug_fsm_state, S_FETCH,
+        "Registered fetch-buffer assembly should add one cycle in FETCH before decode"
+    );
+    assert_eq!(
+        dut.mem_a_valid, 0,
+        "The CPU must not launch another instruction fetch while the staged response is being assembled"
+    );
+
+    clock_cycle!(dut);
+
+    assert_eq!(
         dut.debug_fsm_state, S_DECODE,
-        "After consuming the staged fetch response, the CPU should advance to DECODE"
+        "After consuming the registered fetch-buffer instruction, the CPU should advance to DECODE"
     );
     assert_eq!(
         dut.debug_current_instruction,
