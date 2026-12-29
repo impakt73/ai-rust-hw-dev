@@ -113,6 +113,7 @@ module cpu #(
     // Fetch buffer outputs
     logic [31:0] fetched_instruction; // Instruction from fetch buffer (decompressed if needed)
     logic        fetched_valid;       // Fetch buffer instruction validity
+    logic        fetch_instruction_ready; // Registered fetch-buffer instruction ready to consume
     
     // Instruction width tracking (from fetch buffer)
     logic        pc_inc_2;           // High when current instruction advances PC by 2 bytes
@@ -282,7 +283,8 @@ module cpu #(
     
     // Memory ready signal routing
     // In S_FETCH: imem_ready_internal indicates a staged instruction response is
-    // available for the fetch buffer/decompressor.
+    // available to the fetch buffer, while fetch_instruction_ready indicates the
+    // registered/decompressed instruction is ready to consume.
     // In S_MEM_READ/S_MEM_WRITE/S_ATOMIC_RMW: dmem_ready_internal indicates
     // data response handshake.
     logic        imem_ready_internal;  // Instruction memory response available from staging
@@ -583,8 +585,10 @@ module cpu #(
     assign invalidate_fetch_buffer = pc_write && control_flow_redirect;
 
     // Instantiate fetch buffer module
-    // Note: Uses staged fetch response data so the D-channel payload is registered
-    // before the fetch buffer and decompressor consume it.
+    // Note: The fetch buffer consumes staged D-channel response data, registers
+    // the assembled instruction in its own cycle, then decompresses it in the
+    // following cycle. This preserves the response-registration boundary and
+    // splits assembly from decompression at the cost of one extra fetch cycle.
     fetch_buffer u_fetch_buffer (
         .clk(clk),
         .rst(rst),
@@ -595,6 +599,7 @@ module cpu #(
         .invalidate_buffer(invalidate_fetch_buffer),
         .instruction(fetched_instruction),
         .valid(fetched_valid),
+        .instruction_ready(fetch_instruction_ready),
         .pc_inc_2(pc_inc_2)
     );
     
@@ -658,9 +663,9 @@ module cpu #(
                     next_state = S_HALT;
                 else if (interrupt_taken || wfi_active)
                     next_state = S_FETCH;
-                // Wait for the staged instruction response to be consumed by the
-                // fetch buffer/decompressor path before leaving FETCH.
-                else if (imem_ready_internal)
+                // Wait for the registered fetch-buffer instruction to be consumed
+                // before leaving FETCH.
+                else if (fetch_instruction_ready)
                     next_state = S_DECODE;
                 else
                     next_state = S_FETCH;
@@ -864,7 +869,7 @@ module cpu #(
                     csr_trap_mtval = 32'h0;
                 end else if (!wfi_active) begin
                     imem_req_internal = !req_halt && !imem_data_staging_valid;
-                    if (imem_ready_internal)
+                    if (fetch_instruction_ready)
                         ir_write = 1'b1;
                 end
             end

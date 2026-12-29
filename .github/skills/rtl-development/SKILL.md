@@ -18,7 +18,7 @@ This is a **multi-cycle non-pipelined RISC-V RV32IMACF CPU** implementation in S
 
 ```
 top (CPU)
-├── fetch_buffer (RV32C fetch buffer - manages compressed instruction alignment)
+├── fetch_buffer (RV32C fetch buffer - registers assembled instructions before decompression, manages compressed alignment)
 ├── decompress (RV32C instruction decompressor - combinational)
 ├── decoder (Instruction decoder)
 ├── alu (ALU operations - RV32I + M extension)
@@ -37,7 +37,7 @@ top (CPU)
 The CPU uses a 12-state finite state machine:
 
 1. **S_BOOT (0x0):** After reset, waits for boot signal before first fetch
-2. **S_FETCH (0x1):** Request instruction from memory, wait for `imem_ready`
+2. **S_FETCH (0x1):** Request instruction from memory, wait for staged response, then wait for the registered fetch-buffer instruction
 3. **S_DECODE (0x2):** Decode instruction, read registers
 4. **S_EXECUTE (0x3):** Execute ALU operation
 5. **S_MEM_ADDR (0x4):** Calculate memory address for load/store

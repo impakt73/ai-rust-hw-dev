@@ -8,8 +8,8 @@ module fetch_buffer (
     input wire logic        rst,
     
     // Memory interface
-    input wire logic [31:0] imem_data,       // Data from instruction memory
-    input wire logic        imem_ready,      // Memory has valid data
+    input wire logic [31:0] imem_data,       // Staged instruction memory response data
+    input wire logic        imem_ready,      // Staged response is available to consume
     
     // Program counter
     input wire logic [31:0] pc,              // Current PC value
@@ -21,6 +21,7 @@ module fetch_buffer (
     // Instruction output
     output logic [31:0] instruction, // 32-bit instruction (decompressed if needed)
     output logic        valid,       // Instruction is valid
+    output logic        instruction_ready, // Registered instruction is ready to consume
     
     // Instruction tracking
     output logic        pc_inc_2 // High for 2-byte instruction, low for 4-byte instruction
@@ -37,9 +38,11 @@ module fetch_buffer (
     logic [15:0] buffered_half_next; // Next value for buffered_half
     
     // Assembled instruction (16-bit or 32-bit)
-    logic [31:0] assembled_insn;             // Assembled instruction before decompression
-    logic [15:0] current_half;               // Current half-word from memory
-    logic        insn_is_compressed;         // Current assembled instruction is compressed
+    logic [31:0] assembled_insn;             // Assembled instruction from staged data
+    logic [31:0] assembled_insn_reg;         // Captured assembled instruction
+    logic        assembled_valid;            // Captured instruction awaits consumption
+    logic [15:0] current_half;               // Current half-word from staged memory data
+    logic        insn_is_compressed;         // Staged instruction is compressed
     logic        current_insn_compressed;    // Current executing instruction is compressed
     logic        decomp_is_compressed_internal; // Decompressor compression detect
     
@@ -63,10 +66,9 @@ module fetch_buffer (
     // Instruction Assembly Logic
     // ============================================================
     
-    // Instruction assembly: combine buffered half-word with current fetch
-    // to form a complete 16-bit or 32-bit instruction
+    // Instruction assembly: combine buffered half-word with current staged fetch
+    // to form a complete 16-bit or 32-bit instruction.
     always_comb begin
-        // Determine which half-word to examine first
         if (buffer_valid) begin
             // We have a buffered half-word from previous fetch
             current_half = buffered_half;
@@ -74,33 +76,44 @@ module fetch_buffer (
             // Use lower half-word from current fetch
             current_half = imem_data[15:0];
         end
-        
+
         // Check if current half-word is compressed (bits [1:0] != 2'b11)
         insn_is_compressed = (current_half[1:0] != 2'b11);
-        
+
         if (insn_is_compressed) begin
             // 16-bit compressed instruction
             assembled_insn = {16'h0, current_half};
+        end else if (buffer_valid) begin
+            // Lower half is buffered; upper half comes from the new fetch
+            assembled_insn = {imem_data[31:16], buffered_half};
         end else begin
-            // 32-bit instruction: need full word
-            if (buffer_valid) begin
-                // Lower half is in buffer, upper half is in current fetch
-                // buffered_half contains the lower 16 bits, imem_data[31:16] contains upper 16 bits
-                assembled_insn = {imem_data[31:16], buffered_half};
-            end else begin
-                // Both halves in current fetch (word-aligned)
-                assembled_insn = imem_data;
-            end
+            // Both halves in the current fetch (word-aligned)
+            assembled_insn = imem_data;
         end
-        
     end
+
+    // Register the assembled instruction before decompression. This breaks the
+    // staged-response -> assembly -> decompress path into two cycles and adds
+    // one cycle of fetch latency.
+    always_ff @(posedge clk) begin
+        if (rst) begin
+            assembled_valid <= 1'b0;
+        end else if (invalidate_buffer || ir_write) begin
+            assembled_valid <= 1'b0;
+        end else if (imem_ready && !assembled_valid) begin
+            assembled_insn_reg <= assembled_insn;
+            assembled_valid <= 1'b1;
+        end
+    end
+
+    assign instruction_ready = assembled_valid;
 
     // ============================================================
     // Decompressor
     // ============================================================
     decompress u_decompress (
-        .insn_16(assembled_insn[15:0]),
-        .insn_32_in(assembled_insn),
+        .insn_16(assembled_insn_reg[15:0]),
+        .insn_32_in(assembled_insn_reg),
         .insn_32(instruction),
         .is_compressed(decomp_is_compressed_internal),
         .is_valid(valid)

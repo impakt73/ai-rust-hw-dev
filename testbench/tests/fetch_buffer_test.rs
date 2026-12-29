@@ -32,6 +32,23 @@ fn reset_dut(dut: &mut FetchBuffer) {
     dut.eval();
 }
 
+fn capture_staged_fetch_response(dut: &mut FetchBuffer, data: u32) {
+    dut.imem_data = data;
+    dut.imem_ready = 1;
+    dut.ir_write = 0;
+    dut.eval();
+    assert_eq!(
+        dut.instruction_ready, 0,
+        "Staged response must be captured before it is ready to consume"
+    );
+
+    clock_cycle!(dut);
+    assert_eq!(
+        dut.instruction_ready, 1,
+        "Registered assembled instruction should be ready after one capture cycle"
+    );
+}
+
 #[test]
 fn test_fetch_buffer_decompresses_compressed_instruction() {
     let runtime = create_runtime();
@@ -42,8 +59,7 @@ fn test_fetch_buffer_decompresses_compressed_instruction() {
     let compressed = c_addi(10, 5);
     let expected = addi(10, 10, 5);
 
-    dut.imem_data = compressed as u32;
-    dut.imem_ready = 1;
+    capture_staged_fetch_response(&mut dut, compressed as u32);
     dut.ir_write = 1;
     dut.pc = 0;
     dut.eval();
@@ -56,6 +72,7 @@ fn test_fetch_buffer_decompresses_compressed_instruction() {
     dut.imem_ready = 0;
     dut.eval();
 
+    assert_eq!(dut.instruction_ready, 0);
     assert_eq!(dut.pc_inc_2, 1);
 }
 
@@ -68,8 +85,7 @@ fn test_fetch_buffer_passes_through_32bit_instruction() {
 
     let instruction = addi(11, 0, 42);
 
-    dut.imem_data = instruction;
-    dut.imem_ready = 1;
+    capture_staged_fetch_response(&mut dut, instruction);
     dut.ir_write = 1;
     dut.pc = 0;
     dut.eval();
@@ -82,6 +98,7 @@ fn test_fetch_buffer_passes_through_32bit_instruction() {
     dut.imem_ready = 0;
     dut.eval();
 
+    assert_eq!(dut.instruction_ready, 0);
     assert_eq!(dut.pc_inc_2, 0);
 }
 
@@ -95,8 +112,7 @@ fn test_fetch_buffer_invalidate_discards_buffered_halfword() {
     let compressed = c_addi(10, 5);
     let next_instruction = addi(11, 0, 42);
 
-    dut.imem_data = ((0xdead_u32) << 16) | compressed as u32;
-    dut.imem_ready = 1;
+    capture_staged_fetch_response(&mut dut, ((0xdead_u32) << 16) | compressed as u32);
     dut.ir_write = 1;
     dut.pc = 0;
     dut.eval();
@@ -109,9 +125,7 @@ fn test_fetch_buffer_invalidate_discards_buffered_halfword() {
     clock_cycle!(dut);
 
     dut.invalidate_buffer = 0;
-    dut.imem_data = next_instruction;
-    dut.imem_ready = 1;
-    dut.ir_write = 1;
+    capture_staged_fetch_response(&mut dut, next_instruction);
     dut.pc = 0;
     dut.eval();
 
