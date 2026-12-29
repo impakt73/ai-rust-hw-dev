@@ -24,11 +24,13 @@ module mul_unit #(
     // ============================================================
     // State Machine Definition
     // ============================================================
-    typedef enum logic [1:0] {
-        MUL_IDLE = 2'b00,  // Waiting for start
-        MUL_INIT = 2'b01,  // Initialize registers and handle signs
-        MUL_ITER = 2'b10,  // Perform WIDTH iterations (shift-and-add)
-        MUL_DONE = 2'b11   // Result ready
+    typedef enum logic [2:0] {
+        MUL_IDLE   = 3'b000,  // Waiting for start
+        MUL_INIT   = 3'b001,  // Initialize registers and handle signs
+        MUL_ITER   = 3'b010,  // Perform WIDTH iterations (shift-and-add)
+        MUL_OUTPUT = 3'b100,  // Select product half and negation carry
+        MUL_NEGATE = 3'b101,  // Register sign-corrected result
+        MUL_DONE   = 3'b011   // Result ready
     } mul_state_t;
     
     mul_state_t state, next_state;
@@ -51,7 +53,11 @@ module mul_unit #(
     // Intermediate values (combinational)
     logic [WIDTH-1:0] abs_multiplicand;
     logic [WIDTH-1:0] abs_multiplier;
-    logic [2*WIDTH-1:0] final_product;
+    logic [WIDTH-1:0] result_reg;
+    logic [WIDTH-1:0] product_low;
+    logic [WIDTH-1:0] product_high;
+    logic [WIDTH-1:0] sel_product_reg;
+    logic             neg_carry_reg;
     
     // For shift-and-add: add multiplicand to upper half if LSB of lower half is 1
     logic [WIDTH:0] add_result;  // WIDTH+1 bits to capture carry
@@ -86,11 +92,19 @@ module mul_unit #(
                 /* verilator lint_off WIDTHEXPAND */
                 if (iter_count == (WIDTH-1))  // After WIDTH iterations (0 to WIDTH-1)
                 /* verilator lint_on WIDTHEXPAND */
-                    next_state = MUL_DONE;
+                    next_state = MUL_OUTPUT;
                 else
                     next_state = MUL_ITER;
             end
-            
+
+            MUL_OUTPUT: begin
+                next_state = MUL_NEGATE;
+            end
+
+            MUL_NEGATE: begin
+                next_state = MUL_DONE;
+            end
+
             MUL_DONE: begin
                 // Return to IDLE unconditionally
                 next_state = MUL_IDLE;
@@ -176,42 +190,43 @@ module mul_unit #(
                     iter_count <= iter_count + 1'b1;
                 end
                 
+                MUL_OUTPUT: begin
+                    // Stage the selected product half and the negation carry
+                    // before the wide sign-correction incrementer.
+                    sel_product_reg <= (op_type_reg == 2'b00) ? product_low
+                                                              : product_high;
+                    neg_carry_reg   <= (op_type_reg == 2'b00) ? 1'b1
+                                                              : ~(|product_low);
+                end
+
+                MUL_NEGATE: begin
+                    // Register the sign-corrected result before asserting ready
+                    // so the wide negation carry chain is not in the downstream
+                    // ALU capture cycle.
+                    if (result_negative)
+                        result_reg <= ~sel_product_reg + {{(WIDTH-1){1'b0}}, neg_carry_reg};
+                    else
+                        result_reg <= sel_product_reg;
+                end
+
                 default: begin
                     // Hold values in other states
                 end
             endcase
         end
     end
-    
+
     // ============================================================
-    // Sign Correction (Combinational)
+    // Product Half Selection
     // ============================================================
-    always_comb begin
-        // Apply sign to product if necessary
-        if (result_negative && (product != '0)) begin
-            final_product = ~product + 1'b1;  // Two's complement negation
-        end else begin
-            final_product = product;
-        end
-    end
-    
+    assign product_low  = product[WIDTH-1:0];
+    assign product_high = product[2*WIDTH-1:WIDTH];
+
     // ============================================================
     // Output Logic (Combinational)
     // ============================================================
-    always_comb begin
-        ready = (state == MUL_DONE);
-        
-        if (state == MUL_DONE) begin
-            // Select lower or upper WIDTH bits based on operation type
-            // op_type: 00=MUL, 01=MULH, 10=MULHSU, 11=MULHU
-            if (op_type_reg == 2'b00)  // MUL
-                result = final_product[WIDTH-1:0];        // MUL: lower WIDTH bits
-            else
-                result = final_product[2*WIDTH-1:WIDTH];  // MULH/MULHSU/MULHU: upper WIDTH bits
-        end else begin
-            result = '0;  // Default when not ready
-        end
-    end
+    assign ready  = (state == MUL_DONE);
+    assign result = (state == MUL_DONE) ? result_reg : '0;
 
 endmodule
 

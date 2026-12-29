@@ -29,6 +29,7 @@ module div_unit #(
         DIV_INIT     = 3'b001,  // Initialize registers
         DIV_ITER     = 3'b010,  // Perform WIDTH iterations
         DIV_CORRECT  = 3'b011,  // Final correction if needed
+        DIV_OUTPUT   = 3'b101,  // Stage sign-corrected result before asserting ready
         DIV_DONE     = 3'b100   // Result ready
     } div_state_t;
     
@@ -51,12 +52,20 @@ module div_unit #(
     // Special case flags
     logic        div_by_zero;
     logic        overflow;
+    logic        div_by_zero_next;
+    logic        overflow_next;
+
+    assign div_by_zero_next = (divisor == {WIDTH{1'b0}});
+    assign overflow_next = is_signed &&
+                           (dividend == {1'b1, {(WIDTH-1){1'b0}}}) &&
+                           (divisor == {WIDTH{1'b1}});
     
     // Intermediate values (combinational)
     logic [WIDTH-1:0] abs_dividend;
     logic [WIDTH-1:0] abs_divisor;
     logic [WIDTH-1:0] final_quotient;
     logic [WIDTH-1:0] final_remainder;
+    logic [WIDTH-1:0] result_reg;
     
     // Temporary variables for division iteration
     logic [2*WIDTH-1:0] P_shifted;
@@ -86,8 +95,8 @@ module div_unit #(
             end
             
             DIV_INIT: begin
-                if (div_by_zero || overflow)
-                    next_state = DIV_DONE;  // Skip iterations for edge cases
+                if (div_by_zero_next || overflow_next)
+                    next_state = DIV_OUTPUT;  // Skip iterations for edge cases
                 else
                     next_state = DIV_ITER;
             end
@@ -103,9 +112,13 @@ module div_unit #(
             
             DIV_CORRECT: begin
                 // Final correction step for non-restoring division
+                next_state = DIV_OUTPUT;
+            end
+
+            DIV_OUTPUT: begin
                 next_state = DIV_DONE;
             end
-            
+
             DIV_DONE: begin
                 // Return to IDLE unconditionally to avoid deadlock
                 // (start pulse should be only 1 cycle from top-level FSM)
@@ -125,7 +138,7 @@ module div_unit #(
         abs_divisor = divisor;
         
         // Compute absolute values in INIT state for signed operations
-        if (state == DIV_INIT && is_signed && divisor != '0) begin
+        if (state == DIV_INIT && is_signed) begin
             abs_dividend = dividend[WIDTH-1] ? (~dividend + 1'b1) : dividend;
             abs_divisor  = divisor[WIDTH-1]  ? (~divisor  + 1'b1) : divisor;
         end
@@ -153,30 +166,28 @@ module div_unit #(
             case (state)
                 DIV_INIT: begin
                     // Check for special cases
-                    div_by_zero <= (divisor == '0);
+                    div_by_zero <= div_by_zero_next;
                     // Overflow only for signed: most negative / -1
-                    /* verilator lint_off WIDTHEXPAND */
-                    overflow <= is_signed && 
-                                (dividend == (1'b1 << (WIDTH-1))) && 
-                                (divisor == '1);
-                    /* verilator lint_on WIDTHEXPAND */
+                    overflow <= overflow_next;
                     
-                    if (divisor != '0) begin
-                        // Handle sign tracking for signed division
-                        if (is_signed) begin
-                            dividend_neg <= dividend[WIDTH-1];
-                            divisor_neg <= divisor[WIDTH-1];
-                        end else begin
-                            dividend_neg <= 1'b0;
-                            divisor_neg <= 1'b0;
-                        end
-                        
-                        // Initialize division registers (abs values computed combinationally)
-                        P <= {{WIDTH{1'b0}}, abs_dividend};  // {remainder, dividend}
-                        D <= {abs_divisor, {WIDTH{1'b0}}};   // Divisor in upper WIDTH bits
-                        Q <= '0;
-                        iter_count <= '0;
+                    // Handle sign tracking for signed division
+                    if (is_signed) begin
+                        dividend_neg <= dividend[WIDTH-1];
+                        divisor_neg <= divisor[WIDTH-1];
+                    end else begin
+                        dividend_neg <= 1'b0;
+                        divisor_neg <= 1'b0;
                     end
+
+                    // Always capture the initialized operands. For divide-by-zero
+                    // and overflow cases the output logic returns the
+                    // architectural result regardless of P/D/Q contents, and
+                    // removing the divisor-nonzero mux keeps the wide zero-detect
+                    // tree off the P/D/Q clock-enable path.
+                    P <= {{WIDTH{1'b0}}, abs_dividend};  // {remainder, dividend}
+                    D <= {abs_divisor, {WIDTH{1'b0}}};   // Divisor in upper WIDTH bits
+                    Q <= '0;
+                    iter_count <= '0;
                 end
                 
                 DIV_ITER: begin
@@ -207,7 +218,28 @@ module div_unit #(
                     end
                     // Quotient is already correct from iteration loop
                 end
-                
+
+                DIV_OUTPUT: begin
+                    // Register the sign-corrected result before exposing ready so
+                    // the output mux/negation carry chain is not in the capture
+                    // cycle of the downstream ALU result register.
+                    if (div_by_zero) begin
+                        if (rem_sel)
+                            result_reg <= dividend;
+                        else
+                            result_reg <= '1;
+                    end else if (overflow) begin
+                        if (rem_sel)
+                            result_reg <= '0;
+                        else
+                            result_reg <= (1'b1 << (WIDTH-1));
+                    end else if (rem_sel) begin
+                        result_reg <= final_remainder;
+                    end else begin
+                        result_reg <= final_quotient;
+                    end
+                end
+
                 default: begin
                     // Hold values in other states
                 end
@@ -242,9 +274,11 @@ module div_unit #(
     // ============================================================
     // Output Logic (Combinational)
     // ============================================================
+    assign ready = (state == DIV_DONE);
+
     always_comb begin
-        ready = (state == DIV_DONE);
-        
+        result = '0;
+
         if (state == DIV_DONE) begin
             if (div_by_zero) begin
                 // RISC-V spec: division by zero
@@ -259,13 +293,8 @@ module div_unit #(
                 else
                     result = (1'b1 << (WIDTH-1));  // DIV: return most negative number
             end else begin
-                if (rem_sel)
-                    result = final_remainder;  // Remainder
-                else
-                    result = final_quotient;   // Quotient
+                result = result_reg;
             end
-        end else begin
-            result = '0;  // Default when not ready
         end
     end
 
