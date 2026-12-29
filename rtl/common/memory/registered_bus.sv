@@ -72,6 +72,8 @@ module registered_bus #(
     logic [3:0]                                      selected_master_addr_nibble;
 
     logic [NUM_SLAVES-1:0]                           slave_response_pending;
+    logic [NUM_SLAVES-1:0]                           resp_select_eligible;
+    logic [NUM_SLAVES-1:0]                           resp_select_grant;
     logic [NUM_SLAVES*MASTER_IDX_W-1:0]              slave_response_master_idx;
 
     logic                                            selected_master_valid;
@@ -183,16 +185,26 @@ module registered_bus #(
     end
 
     always_comb begin
-        next_selected_resp_slave_idx = '0;
-        next_selected_resp_slave_valid = 1'b0;
-
-        // Fixed-priority arbitration: lowest index slave response wins each cycle.
         for (int unsigned slave_idx = 0; slave_idx < NUM_SLAVES; slave_idx++) begin
-            if (!next_selected_resp_slave_valid
-                && slave_response_pending[slave_idx]
-                && slave_mem_d_valid[slave_idx]) begin
-                next_selected_resp_slave_idx = SLAVE_IDX_W'(slave_idx);
-                next_selected_resp_slave_valid = 1'b1;
+            resp_select_eligible[slave_idx] =
+                slave_response_pending[slave_idx] && slave_mem_d_valid[slave_idx];
+        end
+
+        // Fixed-priority arbitration: lowest index slave response wins each
+        // cycle. Isolate the lowest eligible bit with x & (~x + 1) so the index
+        // encode is a parallel OR instead of a serial priority mux chain on the
+        // ECP5 timed response-capture path.
+        resp_select_grant =
+            resp_select_eligible & (~resp_select_eligible + NUM_SLAVES'(1'b1));
+
+        next_selected_resp_slave_valid = |resp_select_eligible;
+        for (int unsigned bit_idx = 0; bit_idx < SLAVE_IDX_W; bit_idx++) begin
+            next_selected_resp_slave_idx[bit_idx] = 1'b0;
+            for (int unsigned slave_idx = 0; slave_idx < NUM_SLAVES; slave_idx++) begin
+                if (((slave_idx >> bit_idx) & 1) != 0) begin
+                    next_selected_resp_slave_idx[bit_idx] =
+                        next_selected_resp_slave_idx[bit_idx] | resp_select_grant[slave_idx];
+                end
             end
         end
     end
