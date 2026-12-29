@@ -1,14 +1,15 @@
 # Timing intent and constraints for the iCE Pi Zero target.
 #
 # Clock intent:
-# - Board oscillator `clk`: 50 MHz reference input (PLL reference, board reset
-#   conditioning/debounce, LED PWM).
+# - Board oscillator `clk`: 50 MHz reference input used only for the PLL
+#   reference and board reset button synchronization/debounce, matching the
+#   Alchitry Au board clock structure.
 # - Shared system/SDRAM controller domain: 100 MHz PLL output (`out0`, 0 deg)
-#   for the CPU, peripherals, host link, and SDRAM controller/peripheral logic.
-#   `out1` (225 deg, forwarded through ODDRX1F) drives `sdram_clk`, and `out2`
-#   (270 deg) is the DQ sample clock. nextpnr derives the generated PLL clocks
-#   automatically from the EHXPLLL configuration in the netlist and reports
-#   them in nextpnr.log.
+#   for the CPU, peripherals, host link, LED PWM, PLL-lock synchronization, and
+#   SDRAM controller/peripheral logic. `out1` (225 deg, forwarded through
+#   ODDRX1F) drives `sdram_clk`, and `out2` (270 deg) is the DQ sample clock.
+#   nextpnr derives the generated PLL clocks automatically from the EHXPLLL
+#   configuration in the netlist and reports them in nextpnr.log.
 # - The host bus, CPU, peripherals, and SDRAM controller all share the single
 #   100 MHz out0 domain; the existing bus_cdc_bridge/ff_sync structures remain
 #   as safe handshakes across the peripheral boundaries.

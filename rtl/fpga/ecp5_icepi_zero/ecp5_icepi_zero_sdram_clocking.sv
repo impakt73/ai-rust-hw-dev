@@ -4,12 +4,13 @@
 //  - out0: 100 MHz 0 deg shared system/SDRAM controller clock
 //  - out1: 100 MHz 225 deg forwarded through ODDRX1F (D0=1, D1=0)
 //  - out2: 100 MHz 270 deg DQ sample clock
-// The CPU, peripherals, host link, and SDRAM controller all run from the single
-// 100 MHz out0 clock domain. The board 50 MHz `clk` input stays the reference
-// for the PLL, board reset conditioning, and debounce logic. The board reset
-// directly resets the PLL so lock-loss/restart behaves cleanly. reset_clean is
-// asserted while the board reset is active or the synchronized PLL lock is
-// low, and soft_rst (the board-level core reset) is ORed into the
+// The CPU, peripherals, host link, LED PWM, PLL-lock synchronizer, and SDRAM
+// controller all run from the PLL-derived 100 MHz clock outputs. As on the
+// Alchitry Au target, the board 50 MHz `clk` input is only the PLL reference
+// and the clock for board button reset conditioning/debounce. The debounced
+// board reset directly resets the PLL so lock-loss/restart behaves cleanly.
+// reset_clean is asserted while the board reset is active or the synchronized
+// PLL lock is low, and soft_rst (the board-level core reset) is ORed into the
 // controller/ODDR reset path.
 module ecp5_icepi_zero_sdram_clocking (
     input  wire logic        clk,
@@ -22,27 +23,27 @@ module ecp5_icepi_zero_sdram_clocking (
     output logic             reset_clean
 );
 
-    // Register the combined reset request locally in the board clock domain to
-    // keep the distributed reset sources off the SDRAM clock-domain reset timing
-    // path.
+    // Register the combined reset request locally in the PLL-derived system
+    // clock domain to keep the distributed reset sources off the SDRAM
+    // clock-domain reset timing path.
     logic combined_rst;
-    always_ff @(posedge clk) begin
+    always_ff @(posedge sys_clk) begin
         combined_rst <= reset_clean | soft_rst;
     end
 
     logic [3:0] pll_clk_o;
     logic       pll_locked;
-    logic       pll_locked_board_sync;
+    logic       pll_locked_sys_sync;
     logic       ctrl_rst_sync;
 
     ff_sync #(
         .STAGES(2),
         .WIDTH(1)
     ) pll_locked_sync_inst (
-        .clk(clk),
+        .clk(sys_clk),
         .rst(1'b0),
         .din(pll_locked),
-        .dout(pll_locked_board_sync)
+        .dout(pll_locked_sys_sync)
     );
 
     ecp5pll #(
@@ -71,7 +72,7 @@ module ecp5_icepi_zero_sdram_clocking (
 
     assign sys_clk = pll_clk_o[0];
     assign sample_clk = pll_clk_o[2];
-    assign reset_clean = rst_board | ~pll_locked_board_sync;
+    assign reset_clean = rst_board | ~pll_locked_sys_sync;
 
     ff_sync #(
         .STAGES(2),
