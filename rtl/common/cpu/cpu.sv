@@ -89,6 +89,7 @@ module cpu #(
     localparam logic [31:0] TRAP_CAUSE_BREAKPOINT    = 32'd3;
     localparam logic [31:0] TRAP_CAUSE_ECALL_MMODE   = 32'd11;
     localparam int MSTATUS_MIE_BIT = 3;
+    localparam int MSTATUS_MPIE_BIT = 7;
     localparam int MIE_MSIE_BIT = 3;
     localparam int MIE_MTIE_BIT = 7;
     localparam int MIE_MEIE_BIT = 11;
@@ -256,10 +257,11 @@ module cpu #(
     logic        sync_trap_pending_reg;
     logic [31:0] sync_trap_cause;
     logic [31:0] sync_trap_mtval;
-    logic [31:0] enabled_pending_interrupts;
-    logic        interrupt_pending;
+    logic        interrupt_ready_reg;
     logic        interrupt_taken;
     logic [31:0] interrupt_cause;
+    logic [2:0]  interrupt_pending_next;
+    logic        mstatus_mie_next;
     logic        wfi_active;
     // Register external interrupt inputs locally so the interrupt/trap control
     // cone starts from a local register instead of routing directly from the
@@ -353,27 +355,52 @@ module cpu #(
                              is_ebreak_reg ? TRAP_CAUSE_BREAKPOINT :
                              TRAP_CAUSE_ECALL_MMODE;
     assign sync_trap_mtval = !is_instruction_valid_reg ? ir_reg : 32'h0;
-    assign enabled_pending_interrupts = csr_mie & csr_mip;
-    assign interrupt_pending = |enabled_pending_interrupts;
+
+    // Register the interrupt request decision as part of the external
+    // interrupt input synchronization stage. The lookahead uses the raw
+    // interrupt inputs (which the CSR file latches on the same clock edge) and
+    // the current CSR enable/status values, so the FSM and fetch-buffer
+    // control fanout starts from a local register instead of a deep cone from
+    // the CSR file. Trap entry and MRET use their next MSTATUS.MIE value so the
+    // registered decision stays cycle-aligned with the CSR state.
+    assign interrupt_pending_next = {
+        csr_mie[MIE_MEIE_BIT] && meip,
+        csr_mie[MIE_MSIE_BIT] && msip,
+        csr_mie[MIE_MTIE_BIT] && mtip
+    };
+
+    always_comb begin
+        if (csr_trap_entry)
+            mstatus_mie_next = 1'b0;
+        else if (csr_trap_return)
+            mstatus_mie_next = csr_mstatus[MSTATUS_MPIE_BIT];
+        else
+            mstatus_mie_next = csr_mstatus[MSTATUS_MIE_BIT];
+    end
+
+    always_ff @(posedge clk) begin
+        if (rst) begin
+            interrupt_ready_reg <= 1'b0;
+            interrupt_cause <= 32'h0;
+        end else begin
+            interrupt_ready_reg <= mstatus_mie_next && (|interrupt_pending_next);
+
+            // Standard machine-level interrupt priority: MEI > MSI > MTI.
+            if (interrupt_pending_next[2])
+                interrupt_cause <= TRAP_CAUSE_MEI;
+            else if (interrupt_pending_next[1])
+                interrupt_cause <= TRAP_CAUSE_MSI;
+            else if (interrupt_pending_next[0])
+                interrupt_cause <= TRAP_CAUSE_MTI;
+            else
+                interrupt_cause <= 32'h0;
+        end
+    end
+
     // Keep req_halt out of interrupt_taken so the halt gate does not feed the
     // long interrupt -> WFI -> fetch/IR control cone. Callers already give
     // req_halt explicit priority over interrupt entry.
-    assign interrupt_taken =
-        csr_mstatus[MSTATUS_MIE_BIT] &&
-        interrupt_pending &&
-        !mem_req_inflight;
-
-    always_comb begin
-        // Standard machine-level interrupt priority: MEI > MSI > MTI.
-        interrupt_cause = 32'h0;
-
-        if (enabled_pending_interrupts[MIE_MEIE_BIT])
-            interrupt_cause = TRAP_CAUSE_MEI;
-        else if (enabled_pending_interrupts[MIE_MSIE_BIT])
-            interrupt_cause = TRAP_CAUSE_MSI;
-        else if (enabled_pending_interrupts[MIE_MTIE_BIT])
-            interrupt_cause = TRAP_CAUSE_MTI;
-    end
+    assign interrupt_taken = interrupt_ready_reg && !mem_req_inflight;
     
     // ============================================================
     // State Register (Flip-Flop Based FSM)

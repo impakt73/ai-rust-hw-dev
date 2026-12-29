@@ -101,9 +101,17 @@ module fetch_buffer (
         end else if (invalidate_buffer || ir_write) begin
             assembled_valid <= 1'b0;
         end else if (imem_ready && !assembled_valid) begin
-            assembled_insn_reg <= assembled_insn;
             assembled_valid <= 1'b1;
         end
+    end
+
+    // The assembled payload only needs to update when a new staged response
+    // is captured; its value is ignored while assembled_valid is low. Keeping
+    // invalidate_buffer/ir_write off this register's enable avoids fanning the
+    // control redirect cone out to all 32 payload bits.
+    always_ff @(posedge clk) begin
+        if (imem_ready && !assembled_valid)
+            assembled_insn_reg <= assembled_insn;
     end
 
     assign instruction_ready = assembled_valid;
