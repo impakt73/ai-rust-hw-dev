@@ -51,6 +51,18 @@ module decoder #(
     output logic        instruction_valid  // Instruction is valid/recognized
 );
 
+    // Register the reset locally to keep the high-fanout decoder reset path
+    // from routing across the die before fanning out to the decoded flags.
+    // This adds one cycle of reset skew to the decoder output registers; the
+    // CPU does not consume decode outputs until after reset and boot/fetch.
+    logic rst_local;
+    always_ff @(posedge clk) begin
+        if (rst)
+            rst_local <= 1'b1;
+        else
+            rst_local <= 1'b0;
+    end
+
     logic [6:0]  opcode_dec;
     logic [4:0]  rd_dec;
     logic [4:0]  rs1_dec;
@@ -550,7 +562,7 @@ module decoder #(
     // Hold the last decoded instruction between fetches so the multi-cycle CPU can
     // consume a stable set of decoder outputs through DECODE/EXECUTE/WRITEBACK.
     always_ff @(posedge clk) begin
-        if (rst) begin
+        if (rst_local) begin
             opcode <= 7'h0;
             rd <= 5'h0;
             rs1 <= 5'h0;
