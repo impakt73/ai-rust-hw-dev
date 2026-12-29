@@ -29,15 +29,19 @@ module ecp5_icepi_zero_top #(
     localparam int unsigned SDRAM_BASE_ADDR = 32'h1000_0000;
     localparam int unsigned SDRAM_ADDR_SIZE = 32'h0200_0000;
 
-    // iCE Pi Zero board clock is 50 MHz; sys_clk is the shared PLL-derived
-    // 100 MHz system/SDRAM controller domain.
+    // iCE Pi Zero board clock is 50 MHz and feeds the PLL reference plus board
+    // button reset conditioning/debounce. sys_clk is the shared PLL-derived
+    // 100 MHz system/SDRAM controller domain used for all other design logic,
+    // including LED PWM and PLL-lock synchronization (matching the Alchitry Au
+    // board clock structure).
     logic sys_clk;
     logic rst_n_btn_sync2;
     logic rst_n_btn_debounced;
     logic rst_board;
     // Keep synchronizer reset deasserted so it can safely sample the async button
     // even while downstream reset is asserted. Board reset conditioning stays on
-    // the 50 MHz board oscillator.
+    // the 50 MHz board oscillator, which the debounced reset uses to reset the
+    // PLL (avoiding a PLL-output-clock reset deadlock).
     ff_sync #(
         .WIDTH(1)
     ) rst_n_btn_sync_inst (
@@ -176,11 +180,11 @@ module ecp5_icepi_zero_top #(
     logic led_pwm_gate;
 
     pwm_generator #(
-        .CLK_FREQ_HZ(50_000_000),
+        .CLK_FREQ_HZ(100_000_000),
         .PWM_FREQ_HZ(100_000),
         .DUTY_PERCENT(5)
     ) led_pwm_generator_inst (
-        .clk(clk),
+        .clk(sys_clk),
         .rst(rst_core),
         .pwm_out(led_pwm_gate)
     );
