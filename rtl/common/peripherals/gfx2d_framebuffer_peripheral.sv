@@ -290,12 +290,14 @@ module gfx2d_framebuffer_peripheral #(
     logic        frame_cmd_valid_reg;
     logic        frame_cmd_ready;
     logic [63:0] frame_cmd_src_data;
-    // Validity of the frame base/stride configuration is maintained when those
-    // registers are written so the frame-start CE fanout is driven by local
-    // bits instead of a combinational 32-bit comparator.
+    // Frame config validity is tracked when the base/stride registers are
+    // written so frame-start CE fanout is driven directly by a local register
+    // instead of a combinational comparison.
     logic        frame_base_valid_reg;
     logic        frame_stride_valid_reg;
-    logic        frame_cfg_valid;
+    logic        frame_cfg_valid_reg;
+    logic        frame_base_write_valid;
+    logic        frame_stride_write_valid;
 
     logic        cfg_dst_valid;
     logic        cfg_dst_ready;
@@ -341,7 +343,10 @@ module gfx2d_framebuffer_peripheral #(
     logic [ACTIVE_Y_WIDTH-1:0] lb_rd_req_line_y;
 
     assign frame_cmd_src_data = {frame_base_latched, frame_stride_latched};
-    assign frame_cfg_valid = frame_base_valid_reg && frame_stride_valid_reg;
+    assign frame_base_write_valid = (periph_mem_a_wdata[1:0] == 2'b00);
+    assign frame_stride_write_valid =
+        (periph_mem_a_wdata[1:0] == 2'b00) &&
+        (periph_mem_a_wdata >= 32'(MIN_STRIDE_BYTES));
     assign render_overflow_edge = lb_wr_overflow && !render_overflow_prev;
 
     always_ff @(posedge render_clk) begin
@@ -352,6 +357,7 @@ module gfx2d_framebuffer_peripheral #(
             framebuffer_stride_reg <= 32'h0000_0000;
             frame_base_valid_reg <= 1'b1;
             frame_stride_valid_reg <= 1'b0;
+            frame_cfg_valid_reg <= 1'b0;
             frame_index_reg <= 32'h0000_0000;
             frame_busy_reg <= 1'b0;
             frame_done_reg <= 1'b0;
@@ -387,7 +393,7 @@ module gfx2d_framebuffer_peripheral #(
                             REG_SCROLL_Y: scroll_y_reg <= periph_mem_a_wdata;
                             REG_FRAME_START: begin
                                 if (periph_mem_a_wdata[0] && !frame_busy_reg) begin
-                                    if (frame_cfg_valid) begin
+                                    if (frame_cfg_valid_reg) begin
                                         frame_busy_reg <= 1'b1;
                                         frame_done_reg <= 1'b0;
                                         frame_error_reg <= 1'b0;
@@ -403,13 +409,15 @@ module gfx2d_framebuffer_peripheral #(
                             end
                             REG_FRAMEBUFFER_BASE: begin
                                 framebuffer_base_reg <= periph_mem_a_wdata;
-                                frame_base_valid_reg <= (periph_mem_a_wdata[1:0] == 2'b00);
+                                frame_base_valid_reg <= frame_base_write_valid;
+                                frame_cfg_valid_reg <=
+                                    frame_base_write_valid && frame_stride_valid_reg;
                             end
                             REG_FRAMEBUFFER_STRIDE: begin
                                 framebuffer_stride_reg <= periph_mem_a_wdata;
-                                frame_stride_valid_reg <=
-                                    (periph_mem_a_wdata[1:0] == 2'b00) &&
-                                    (periph_mem_a_wdata >= 32'(MIN_STRIDE_BYTES));
+                                frame_stride_valid_reg <= frame_stride_write_valid;
+                                frame_cfg_valid_reg <=
+                                    frame_base_valid_reg && frame_stride_write_valid;
                             end
                             default: begin
                             end
