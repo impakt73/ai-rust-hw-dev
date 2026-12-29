@@ -136,34 +136,6 @@ module decoder #(
     localparam logic [6:0] OP_FNMSUB   = 7'b1001011;  // Fused negate-multiply-sub
     localparam logic [6:0] OP_FNMADD   = 7'b1001111;  // Fused negate-multiply-add
 
-    // ALU operations (must match alu.sv)
-    localparam logic [4:0] ALU_ADD  = 5'b00000;
-    localparam logic [4:0] ALU_SUB  = 5'b00001;
-    localparam logic [4:0] ALU_AND  = 5'b00010;
-    localparam logic [4:0] ALU_OR   = 5'b00011;
-    localparam logic [4:0] ALU_XOR  = 5'b00100;
-    localparam logic [4:0] ALU_SLL  = 5'b00101;
-    localparam logic [4:0] ALU_SRL  = 5'b00110;
-    localparam logic [4:0] ALU_SRA  = 5'b00111;
-    localparam logic [4:0] ALU_SLT  = 5'b01000;
-    localparam logic [4:0] ALU_SLTU = 5'b01001;
-    
-    // M Extension operations
-    localparam logic [4:0] ALU_MUL    = 5'b01010;
-    localparam logic [4:0] ALU_MULH   = 5'b01011;
-    localparam logic [4:0] ALU_MULHSU = 5'b01100;
-    localparam logic [4:0] ALU_MULHU  = 5'b01101;
-    localparam logic [4:0] ALU_DIV    = 5'b01110;
-    localparam logic [4:0] ALU_DIVU   = 5'b01111;
-    localparam logic [4:0] ALU_REM    = 5'b10000;
-    localparam logic [4:0] ALU_REMU   = 5'b10001;
-    
-    // A Extension operations (MIN/MAX for atomic instructions)
-    localparam logic [4:0] ALU_MIN    = 5'b10010;
-    localparam logic [4:0] ALU_MAX    = 5'b10011;
-    localparam logic [4:0] ALU_MINU   = 5'b10100;
-    localparam logic [4:0] ALU_MAXU   = 5'b10101;
-    
     // F Extension FPU operations (MUST match fpu.sv encodings exactly)
     localparam logic [4:0] FPU_ADD    = 5'b00000;  // FADD.S
     localparam logic [4:0] FPU_SUB    = 5'b00001;  // FSUB.S
@@ -189,6 +161,72 @@ module decoder #(
     localparam logic [4:0] FPU_FCLASS = 5'b10101;  // FCLASS.S
     localparam logic [4:0] FPU_MVXW   = 5'b10110;  // FMV.X.W
     localparam logic [4:0] FPU_MVWX   = 5'b10111;  // FMV.W.X
+
+    // ALU operation encodings: {ext, dir, funct3[2:0]}
+    //   ext=0: RV32I base operations; funct3 selects the operation and dir is
+    //          the ADD/SUB or SRL/SRA direction bit (0 otherwise).
+    //   ext=1, dir=0: RV32M operations; funct3 selects MUL..REMU directly.
+    //   ext=1, dir=1: RV32A MIN/MAX operations; funct3[1] selects unsigned and
+    //                 funct3[0] selects max (funct3[2] is 0).
+    localparam logic [4:0] ALU_ADD  = 5'b00000;
+    localparam logic [4:0] ALU_SLL  = 5'b00001;
+    localparam logic [4:0] ALU_SLT  = 5'b00010;
+    localparam logic [4:0] ALU_SLTU = 5'b00011;
+    localparam logic [4:0] ALU_XOR  = 5'b00100;
+    localparam logic [4:0] ALU_SRL  = 5'b00101;
+    localparam logic [4:0] ALU_OR   = 5'b00110;
+    localparam logic [4:0] ALU_AND  = 5'b00111;
+    localparam logic [4:0] ALU_SUB  = 5'b01000;
+    localparam logic [4:0] ALU_SRA  = 5'b01101;
+    localparam logic [4:0] ALU_MUL    = 5'b10000;
+    localparam logic [4:0] ALU_MULH   = 5'b10001;
+    localparam logic [4:0] ALU_MULHSU = 5'b10010;
+    localparam logic [4:0] ALU_MULHU  = 5'b10011;
+    localparam logic [4:0] ALU_DIV    = 5'b10100;
+    localparam logic [4:0] ALU_DIVU   = 5'b10101;
+    localparam logic [4:0] ALU_REM    = 5'b10110;
+    localparam logic [4:0] ALU_REMU   = 5'b10111;
+    localparam logic [4:0] ALU_MIN    = 5'b11000;
+    localparam logic [4:0] ALU_MAX    = 5'b11001;
+    localparam logic [4:0] ALU_MINU   = 5'b11010;
+    localparam logic [4:0] ALU_MAXU   = 5'b11011;
+
+    // Structured ALU operation decode. Deriving the op from instruction fields
+    // directly keeps this logic shallow and avoids constant decode ROMs.
+    logic [4:0] imm_alu_op;
+    logic [4:0] reg_alu_op;
+    logic [4:0] reg_m_alu_op;
+    logic [4:0] amo_alu_op;
+    logic       reg_dir;
+    logic       reg_is_m;
+    logic       amo_low_bits_zero;
+
+    assign reg_is_m = (funct7_dec == 7'b0000001);
+
+    // Only SRLI/SRAI (funct3 == 101) use bit 30 of the I-type immediate as the
+    // shift direction; all other I-type operations force direction 0.
+    assign imm_alu_op = {1'b0,
+                         ((funct3_dec == 3'b101) && instruction[30]),
+                         funct3_dec};
+
+    // R-type direction applies only to ADD/SUB (funct3 == 000) and SRL/SRA
+    // (funct3 == 101); force 0 for all other base operations.
+    assign reg_dir = ((funct3_dec == 3'b000) || (funct3_dec == 3'b101)) &&
+                     instruction[30];
+    assign reg_alu_op = {1'b0, reg_dir, funct3_dec};
+
+    // M-extension ops map funct3 directly into the M class encoding.
+    assign reg_m_alu_op = {2'b10, funct3_dec};
+
+    // Arithmetic AMO ops have funct5[1:0] == 2'b00. funct5[4] selects the
+    // MIN/MAX class and funct5[3:2] select ADD/XOR/OR/AND (00/01/10/11).
+    assign amo_low_bits_zero = (funct5_dec[1:0] == 2'b00);
+    assign amo_alu_op = funct5_dec[4]
+        ? {1'b1, 1'b1, 1'b0, funct5_dec[3], funct5_dec[2]}
+        : {1'b0, 1'b0,
+           (funct5_dec[3] | funct5_dec[2]),
+           funct5_dec[3],
+           (funct5_dec[3] & funct5_dec[2])};
 
     // Control signals and ALU operation decoding
     always_comb begin
@@ -226,17 +264,7 @@ module decoder #(
                 // I-type ALU operations (ADDI, ANDI, ORI, etc.)
                 alu_src_dec = 1'b1;  // Use immediate
                 reg_write_dec = 1'b1;
-                case (funct3_dec)
-                    3'b000: alu_op_dec = ALU_ADD;   // ADDI
-                    3'b111: alu_op_dec = ALU_AND;   // ANDI
-                    3'b110: alu_op_dec = ALU_OR;    // ORI
-                    3'b100: alu_op_dec = ALU_XOR;   // XORI
-                    3'b001: alu_op_dec = ALU_SLL;   // SLLI
-                    3'b101: alu_op_dec = (funct7_dec[5]) ? ALU_SRA : ALU_SRL;  // SRAI/SRLI
-                    3'b010: alu_op_dec = ALU_SLT;   // SLTI
-                    3'b011: alu_op_dec = ALU_SLTU;  // SLTIU
-                    default: alu_op_dec = ALU_ADD;
-                endcase
+                alu_op_dec = imm_alu_op;
             end
 
             OP_REG: begin
@@ -245,20 +273,10 @@ module decoder #(
                 reg_write_dec = 1'b1;
                 
                 // Check for M extension (funct7_dec = 0000001)
-                if (funct7_dec == 7'b0000001) begin
+                if (reg_is_m) begin
                     // M extension instructions (multiplication and division)
                     if (ENABLE_M_EXT) begin
-                        case (funct3_dec)
-                            3'b000: alu_op_dec = ALU_MUL;     // MUL
-                            3'b001: alu_op_dec = ALU_MULH;    // MULH
-                            3'b010: alu_op_dec = ALU_MULHSU;  // MULHSU
-                            3'b011: alu_op_dec = ALU_MULHU;   // MULHU
-                            3'b100: alu_op_dec = ALU_DIV;     // DIV
-                            3'b101: alu_op_dec = ALU_DIVU;    // DIVU
-                            3'b110: alu_op_dec = ALU_REM;     // REM
-                            3'b111: alu_op_dec = ALU_REMU;    // REMU
-                            default: alu_op_dec = ALU_ADD;
-                        endcase
+                        alu_op_dec = reg_m_alu_op;
                     end else begin
                         // M extension disabled - treat as invalid/NOP
                         alu_op_dec = ALU_ADD;
@@ -267,17 +285,7 @@ module decoder #(
                     end
                 end else begin
                     // Standard RV32I R-type instructions
-                    case (funct3_dec)
-                        3'b000: alu_op_dec = (funct7_dec[5]) ? ALU_SUB : ALU_ADD;  // SUB/ADD
-                        3'b111: alu_op_dec = ALU_AND;   // AND
-                        3'b110: alu_op_dec = ALU_OR;    // OR
-                        3'b100: alu_op_dec = ALU_XOR;   // XOR
-                        3'b001: alu_op_dec = ALU_SLL;   // SLL
-                        3'b101: alu_op_dec = (funct7_dec[5]) ? ALU_SRA : ALU_SRL;  // SRA/SRL
-                        3'b010: alu_op_dec = ALU_SLT;   // SLT
-                        3'b011: alu_op_dec = ALU_SLTU;  // SLTU
-                        default: alu_op_dec = ALU_ADD;
-                    endcase
+                    alu_op_dec = reg_alu_op;
                 end
             end
 
@@ -393,75 +401,20 @@ module decoder #(
             
             OP_AMO: begin
                 // Atomic operations (A extension)
-                // All atomic operations (except SC) read from memory
-                alu_op_dec = ALU_ADD;     // Default for address calculation
+                // LR.W=00010, SC.W=00011, AMOSWAP=00001; all arithmetic AMOs
+                // have funct5[1:0] == 2'b00.
+                is_lr_dec = (funct5_dec == 5'b00010);
+                is_sc_dec = (funct5_dec == 5'b00011);
+                is_amo_dec = amo_low_bits_zero || (funct5_dec == 5'b00001);
+
+                alu_op_dec = ALU_ADD;     // Default for address/LR/SC/AMOSWAP
                 alu_src_dec = 1'b0;       // Use rs1_dec for base address
-                reg_write_dec = 1'b1;     // All atomics write to rd_dec
-                mem_read_dec = 1'b1;      // Default: all atomics read (overridden for SC)
-                
-                // Decode specific atomic operation based on funct5_dec
-                case (funct5_dec)
-                    5'b00010: begin   // LR.W
-                        is_lr_dec = 1'b1;
-                        mem_write_dec = 1'b0;  // LR only reads
-                    end
-                    5'b00011: begin   // SC.W
-                        is_sc_dec = 1'b1;
-                        mem_read_dec = 1'b0;   // SC doesn't read - it checks reservation
-                        mem_write_dec = 1'b1;  // SC conditionally writes
-                    end
-                    5'b00001: begin   // AMOSWAP.W
-                        is_amo_dec = 1'b1;
-                        mem_write_dec = 1'b1;
-                        // SWAP doesn't need ALU operation (direct data path)
-                    end
-                    5'b00000: begin   // AMOADD.W
-                        is_amo_dec = 1'b1;
-                        mem_write_dec = 1'b1;
-                        alu_op_dec = ALU_ADD;
-                    end
-                    5'b00100: begin   // AMOXOR.W
-                        is_amo_dec = 1'b1;
-                        mem_write_dec = 1'b1;
-                        alu_op_dec = ALU_XOR;
-                    end
-                    5'b01100: begin   // AMOAND.W
-                        is_amo_dec = 1'b1;
-                        mem_write_dec = 1'b1;
-                        alu_op_dec = ALU_AND;
-                    end
-                    5'b01000: begin   // AMOOR.W
-                        is_amo_dec = 1'b1;
-                        mem_write_dec = 1'b1;
-                        alu_op_dec = ALU_OR;
-                    end
-                    5'b10000: begin   // AMOMIN.W
-                        is_amo_dec = 1'b1;
-                        mem_write_dec = 1'b1;
-                        alu_op_dec = ALU_MIN;
-                    end
-                    5'b10100: begin   // AMOMAX.W
-                        is_amo_dec = 1'b1;
-                        mem_write_dec = 1'b1;
-                        alu_op_dec = ALU_MAX;
-                    end
-                    5'b11000: begin   // AMOMINU.W
-                        is_amo_dec = 1'b1;
-                        mem_write_dec = 1'b1;
-                        alu_op_dec = ALU_MINU;
-                    end
-                    5'b11100: begin   // AMOMAXU.W
-                        is_amo_dec = 1'b1;
-                        mem_write_dec = 1'b1;
-                        alu_op_dec = ALU_MAXU;
-                    end
-                    default: begin    // Unknown atomic operation - treat as NOP
-                        is_amo_dec = 1'b0;
-                        mem_write_dec = 1'b0;
-                        mem_read_dec = 1'b0;
-                        reg_write_dec = 1'b0;
-                    end
-                endcase
+                reg_write_dec = is_amo_dec || is_lr_dec || is_sc_dec;
+                mem_read_dec = is_amo_dec || is_lr_dec;
+                mem_write_dec = is_amo_dec || is_sc_dec;
+
+                if (amo_low_bits_zero)
+                    alu_op_dec = amo_alu_op;
             end
             
             OP_FP: begin
