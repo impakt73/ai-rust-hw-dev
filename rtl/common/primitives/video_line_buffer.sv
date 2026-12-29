@@ -171,13 +171,14 @@ module video_line_buffer #(
     assign wr_overflow = wr_overflow_reg;
     assign rd_underrun = rd_underrun_reg;
 
-    assign wr_slot_ok = wr_slot_writable[wr_slot];
+    // Explicit two-slot selects avoid dynamic bit indexing on timed paths.
+    assign wr_slot_ok = wr_slot ? wr_slot_writable[1] : wr_slot_writable[0];
     assign wr_addr_in_range = ({1'b0, wr_x} < LINE_WIDTH_LIMIT);
     assign wr_do_write = wr_valid && wr_slot_ok && wr_addr_in_range;
     assign wr_commit_ok = wr_line_commit && wr_slot_ok;
     assign wr_addr = ADDR_WIDTH'(wr_x);
 
-    assign rd_slot_ok = rd_slot_ready[rd_slot];
+    assign rd_slot_ok = rd_slot ? rd_slot_ready[1] : rd_slot_ready[0];
     assign rd_addr_in_range = ({1'b0, rd_x} < LINE_WIDTH_LIMIT);
     assign rd_issue = rd_en && rd_slot_ok && rd_addr_in_range;
     assign rd_addr = ADDR_WIDTH'(rd_x);
@@ -268,7 +269,12 @@ module video_line_buffer #(
                 wr_overflow_reg <= 1'b1;
             end
             if (wr_commit_ok) begin
-                commit_toggle[wr_slot] <= ~commit_toggle[wr_slot];
+                // Explicit slot conditionals avoid dynamic indexing on the toggle path.
+                if (wr_slot) begin
+                    commit_toggle[1] <= ~commit_toggle[1];
+                end else begin
+                    commit_toggle[0] <= ~commit_toggle[0];
+                end
             end
         end
     end
@@ -286,7 +292,11 @@ module video_line_buffer #(
                 rd_underrun_reg <= 1'b1;
             end
             if (rd_line_release && rd_slot_ok) begin
-                release_toggle[rd_slot] <= ~release_toggle[rd_slot];
+                if (rd_slot) begin
+                    release_toggle[1] <= ~release_toggle[1];
+                end else begin
+                    release_toggle[0] <= ~release_toggle[0];
+                end
             end
             rd_valid_pipe <= {rd_valid_pipe[0], rd_issue};
             // Slot selection is payload qualified by rd_valid_pipe; not reset.
