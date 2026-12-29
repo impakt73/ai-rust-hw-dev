@@ -2,33 +2,42 @@ use rand::Rng;
 use riscv_core::Alu;
 use riscv_core::AsDynamicVerilatedModel;
 use testbench::with_alu_model;
-// ALU Operation Encodings (must match the RTL)
+// ALU Operation Encodings (must match rtl/common/cpu/decoder.sv)
+// Layout: {ext, dir, funct3[2:0]}
+// ext=0: RV32I base ops; dir is ADD/SUB or SRL/SRA direction
+// ext=1, dir=0: RV32M ops; funct3 selects MUL..REMU directly
+// ext=1, dir=1: RV32A MIN/MAX ops; funct3[1]=unsigned, funct3[0]=max
 const ALU_ADD: u32 = 0b00000;
-const ALU_SUB: u32 = 0b00001;
-const ALU_AND: u32 = 0b00010;
-const ALU_OR: u32 = 0b00011;
+const ALU_SLL: u32 = 0b00001;
+const ALU_SLT: u32 = 0b00010;
+const ALU_SLTU: u32 = 0b00011;
 const ALU_XOR: u32 = 0b00100;
-const ALU_SLL: u32 = 0b00101;
-const ALU_SRL: u32 = 0b00110;
-const ALU_SRA: u32 = 0b00111;
-const ALU_SLT: u32 = 0b01000;
-const ALU_SLTU: u32 = 0b01001;
+const ALU_SRL: u32 = 0b00101;
+const ALU_OR: u32 = 0b00110;
+const ALU_AND: u32 = 0b00111;
+const ALU_SUB: u32 = 0b01000;
+const ALU_SRA: u32 = 0b01101;
 
 // M Extension Operation Encodings
-const ALU_MUL: u32 = 0b01010;
-const ALU_MULH: u32 = 0b01011;
-const ALU_MULHSU: u32 = 0b01100;
-const ALU_MULHU: u32 = 0b01101;
-const ALU_DIV: u32 = 0b01110;
-const ALU_DIVU: u32 = 0b01111;
-const ALU_REM: u32 = 0b10000;
-const ALU_REMU: u32 = 0b10001;
+const ALU_MUL: u32 = 0b10000;
+const ALU_MULH: u32 = 0b10001;
+const ALU_MULHSU: u32 = 0b10010;
+const ALU_MULHU: u32 = 0b10011;
+const ALU_DIV: u32 = 0b10100;
+const ALU_DIVU: u32 = 0b10101;
+const ALU_REM: u32 = 0b10110;
+const ALU_REMU: u32 = 0b10111;
 
 // A-Extension Operation Encodings
-const ALU_MIN: u32 = 0b10010;
-const ALU_MAX: u32 = 0b10011;
-const ALU_MINU: u32 = 0b10100;
-const ALU_MAXU: u32 = 0b10101;
+const ALU_MIN: u32 = 0b11000;
+const ALU_MAX: u32 = 0b11001;
+const ALU_MINU: u32 = 0b11010;
+const ALU_MAXU: u32 = 0b11011;
+
+// Base RV32I operations in display/order form for randomized coverage.
+const BASE_ALU_OPS: [u32; 10] = [
+    ALU_ADD, ALU_SUB, ALU_AND, ALU_OR, ALU_XOR, ALU_SLL, ALU_SRL, ALU_SRA, ALU_SLT, ALU_SLTU,
+];
 
 // Clock cycle macro for ALU tests
 macro_rules! clock_cycle {
@@ -539,7 +548,7 @@ fn test_alu_all_operations() {
         for _ in 0..100 {
             let a: u32 = rng.gen();
             let b: u32 = rng.gen();
-            let alu_op = rng.gen_range(0..=9); // 0-9 for RV32I base operations (M extension tested separately)
+            let alu_op = BASE_ALU_OPS[rng.gen_range(0..BASE_ALU_OPS.len())];
 
             let expected = calculate_expected(a, b, alu_op);
 

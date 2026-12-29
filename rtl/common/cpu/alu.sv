@@ -18,33 +18,30 @@ module alu #(
     output logic        out_valid
 );
 
-    // ALU Operation Encodings (RV32I)
-    localparam logic [4:0] ALU_ADD  = 5'b00000;
-    localparam logic [4:0] ALU_SUB  = 5'b00001;
-    localparam logic [4:0] ALU_AND  = 5'b00010;
-    localparam logic [4:0] ALU_OR   = 5'b00011;
-    localparam logic [4:0] ALU_XOR  = 5'b00100;
-    localparam logic [4:0] ALU_SLL  = 5'b00101;
-    localparam logic [4:0] ALU_SRL  = 5'b00110;
-    localparam logic [4:0] ALU_SRA  = 5'b00111;
-    localparam logic [4:0] ALU_SLT  = 5'b01000;
-    localparam logic [4:0] ALU_SLTU = 5'b01001;
-    
-    // M Extension Operation Encodings (RV32IM)
-    localparam logic [4:0] ALU_MUL    = 5'b01010;  // Multiply (lower 32 bits)
-    localparam logic [4:0] ALU_MULH   = 5'b01011;  // Multiply High (signed×signed)
-    localparam logic [4:0] ALU_MULHSU = 5'b01100;  // Multiply High (signed×unsigned)
-    localparam logic [4:0] ALU_MULHU  = 5'b01101;  // Multiply High (unsigned×unsigned)
-    localparam logic [4:0] ALU_DIV    = 5'b01110;  // Divide (signed)
-    localparam logic [4:0] ALU_DIVU   = 5'b01111;  // Divide (unsigned)
-    localparam logic [4:0] ALU_REM    = 5'b10000;  // Remainder (signed)
-    localparam logic [4:0] ALU_REMU   = 5'b10001;  // Remainder (unsigned)
-    
-    // A Extension Operation Encodings (RV32A - Atomic MIN/MAX)
-    localparam logic [4:0] ALU_MIN    = 5'b10010;  // Minimum (signed)
-    localparam logic [4:0] ALU_MAX    = 5'b10011;  // Maximum (signed)
-    localparam logic [4:0] ALU_MINU   = 5'b10100;  // Minimum (unsigned)
-    localparam logic [4:0] ALU_MAXU   = 5'b10101;  // Maximum (unsigned)
+    // Structured ALU operation encoding: {ext, dir, funct3[2:0]}.
+    // Full operation encodings are defined in decoder.sv; these field aliases
+    // and RV32I funct3 values keep the ALU datapath readable.
+    localparam int ALU_EXT_BIT = 4;
+    localparam int ALU_DIR_BIT = 3;
+    localparam int ALU_FUNCT3_LSB = 0;
+    localparam int FUNCT3_MSB_BIT = 2;
+
+    localparam logic [2:0] FUNCT3_ADD  = 3'b000;
+    localparam logic [2:0] FUNCT3_SLL  = 3'b001;
+    localparam logic [2:0] FUNCT3_SLT  = 3'b010;
+    localparam logic [2:0] FUNCT3_SLTU = 3'b011;
+    localparam logic [2:0] FUNCT3_XOR  = 3'b100;
+    localparam logic [2:0] FUNCT3_SRL  = 3'b101;
+    localparam logic [2:0] FUNCT3_OR   = 3'b110;
+    localparam logic [2:0] FUNCT3_AND  = 3'b111;
+
+    // A-extension MIN/MAX field bits within funct3.
+    localparam int MINMAX_UNSIGNED_BIT = 1;
+    localparam int MINMAX_MAX_BIT = 0;
+
+    // M-extension sub-operation field bits within funct3.
+    localparam int M_UNSIGNED_BIT = 0;
+    localparam int M_REM_BIT = 1;
 
     // ============================================================
     // M Extension: Division Unit (Conditional Generation)
@@ -191,36 +188,53 @@ module alu #(
     } minmax_state_t;
     minmax_state_t minmax_state_reg;
 
-    assign launch_is_add_op = (alu_op == ALU_ADD);
+    // Classify operations from structured {ext, dir, funct3} fields.
+    // The decoder only sets dir for ADD/SUB and SRL/SRA (base) or to split
+    // M-extension (dir=0) from MIN/MAX (dir=1); other base operations force
+    // dir=0. Only checks needed to distinguish those cases remain below.
+    logic       op_ext;
+    logic       op_dir;
+    logic       op_is_base;
+    logic [2:0] op_funct3;
 
-    assign launch_is_staged_arith_op = (alu_op == ALU_SUB)  ||
-                                       (alu_op == ALU_SLT)  ||
-                                       (alu_op == ALU_SLTU);
+    assign op_ext     = alu_op[ALU_EXT_BIT];
+    assign op_dir     = alu_op[ALU_DIR_BIT];
+    assign op_is_base = !op_ext;
+    assign op_funct3  = alu_op[ALU_FUNCT3_LSB +: 3];
 
-    assign launch_is_bitwise_op = (alu_op == ALU_AND) ||
-                                  (alu_op == ALU_OR)  ||
-                                  (alu_op == ALU_XOR);
+    // ADD and SUB share FUNCT3_ADD; dir distinguishes them.
+    assign launch_is_add_op = op_is_base && !op_dir && (op_funct3 == FUNCT3_ADD);
 
-    assign launch_is_shift_op = (alu_op == ALU_SLL) ||
-                                (alu_op == ALU_SRL) ||
-                                (alu_op == ALU_SRA);
+    assign launch_is_staged_arith_op = op_is_base &&
+                                       ((op_funct3 == FUNCT3_SLT) ||
+                                        (op_funct3 == FUNCT3_SLTU) ||
+                                        ((op_funct3 == FUNCT3_ADD) && op_dir));
 
-    assign launch_is_minmax_op = (alu_op == ALU_MIN)  ||
-                                 (alu_op == ALU_MAX)  ||
-                                 (alu_op == ALU_MINU) ||
-                                 (alu_op == ALU_MAXU);
+    assign launch_is_bitwise_op = op_is_base &&
+                                  ((op_funct3 == FUNCT3_XOR) ||
+                                   (op_funct3 == FUNCT3_OR) ||
+                                   (op_funct3 == FUNCT3_AND));
 
-    assign launch_is_mul_op = ENABLE_M_EXT &&
-                              ((alu_op == ALU_MUL)    ||
-                               (alu_op == ALU_MULH)   ||
-                               (alu_op == ALU_MULHSU) ||
-                               (alu_op == ALU_MULHU));
+    // SRL/SRA share FUNCT3_SRL; dir selects SRA in the datapath.
+    assign launch_is_shift_op = op_is_base &&
+                                ((op_funct3 == FUNCT3_SRL) ||
+                                 (op_funct3 == FUNCT3_SLL));
 
-    assign launch_is_div_op = ENABLE_M_EXT &&
-                              ((alu_op == ALU_DIV)  ||
-                               (alu_op == ALU_DIVU) ||
-                               (alu_op == ALU_REM)  ||
-                               (alu_op == ALU_REMU));
+    // Extension classes overlap on funct3[2:0]; dir splits MIN/MAX from M ops.
+    assign launch_is_minmax_op = op_ext && op_dir && !op_funct3[FUNCT3_MSB_BIT];
+
+    assign launch_is_mul_op = ENABLE_M_EXT && op_ext && !op_dir &&
+                              !op_funct3[FUNCT3_MSB_BIT];
+
+    assign launch_is_div_op = ENABLE_M_EXT && op_ext && !op_dir &&
+                              op_funct3[FUNCT3_MSB_BIT];
+
+    // Registered request operation fields.
+    logic       req_dir;
+    logic [2:0] req_funct3;
+
+    assign req_dir    = req_op_reg[ALU_DIR_BIT];
+    assign req_funct3 = req_op_reg[ALU_FUNCT3_LSB +: 3];
 
     // Shared add/subtract carry chain for ADD/SUB/SLT/SLTU and atomics MIN/MAX.
     // The subtract flag is registered at launch and selects the inverted
@@ -244,37 +258,42 @@ module alu #(
     always_comb begin
         bitwise_result = 32'd0;
 
-        case (req_op_reg)
-            ALU_AND: bitwise_result = req_a_reg & req_b_reg;
-            ALU_OR:  bitwise_result = req_a_reg | req_b_reg;
-            ALU_XOR: bitwise_result = req_a_reg ^ req_b_reg;
-            default: bitwise_result = 32'd0;
-        endcase
+        if (req_funct3 == FUNCT3_XOR)
+            bitwise_result = req_a_reg ^ req_b_reg;
+        else if (req_funct3 == FUNCT3_OR)
+            bitwise_result = req_a_reg | req_b_reg;
+        else if (req_funct3 == FUNCT3_AND)
+            bitwise_result = req_a_reg & req_b_reg;
     end
 
     // Split the barrel shifter across two request stages: coarse shift by
     // req_b[4:2] (multiples of four) in the first stage, then the fine 0-3 bit
     // shift in the second stage. This keeps each shifter cone within one cycle.
+    // For shift ops, FUNCT3_SRL selects right shift and dir selects SRA.
     always_comb begin
         shift_coarse_result = 32'd0;
 
-        case (req_op_reg)
-            ALU_SLL: shift_coarse_result = req_a_reg << {req_b_reg[4:2], 2'b00};
-            ALU_SRL: shift_coarse_result = req_a_reg >> {req_b_reg[4:2], 2'b00};
-            ALU_SRA: shift_coarse_result = $signed(req_a_reg) >>> {req_b_reg[4:2], 2'b00};
-            default: shift_coarse_result = 32'd0;
-        endcase
+        if (req_funct3 == FUNCT3_SRL) begin
+            if (req_dir)
+                shift_coarse_result = $signed(req_a_reg) >>> {req_b_reg[4:2], 2'b00};
+            else
+                shift_coarse_result = req_a_reg >> {req_b_reg[4:2], 2'b00};
+        end else if (req_funct3 == FUNCT3_SLL) begin
+            shift_coarse_result = req_a_reg << {req_b_reg[4:2], 2'b00};
+        end
     end
 
     always_comb begin
         shift_fine_result = 32'd0;
 
-        case (req_op_reg)
-            ALU_SLL: shift_fine_result = shift_stage_reg << req_b_reg[1:0];
-            ALU_SRL: shift_fine_result = shift_stage_reg >> req_b_reg[1:0];
-            ALU_SRA: shift_fine_result = $signed(shift_stage_reg) >>> req_b_reg[1:0];
-            default: shift_fine_result = 32'd0;
-        endcase
+        if (req_funct3 == FUNCT3_SRL) begin
+            if (req_dir)
+                shift_fine_result = $signed(shift_stage_reg) >>> req_b_reg[1:0];
+            else
+                shift_fine_result = shift_stage_reg >> req_b_reg[1:0];
+        end else if (req_funct3 == FUNCT3_SLL) begin
+            shift_fine_result = shift_stage_reg << req_b_reg[1:0];
+        end
     end
 
     always_comb begin
@@ -292,11 +311,10 @@ module alu #(
     // Staged subtract/compare result selection (second cycle after request).
     logic [31:0] staged_arith_result;
     always_comb begin
-        case (req_op_reg)
-            ALU_SUB: staged_arith_result = arith_sum_reg;
-            ALU_SLT: staged_arith_result = {31'd0, arith_signed_lt_reg};
-            ALU_SLTU: staged_arith_result = {31'd0, arith_unsigned_lt_reg};
-            default: staged_arith_result = 32'd0;
+        case (req_funct3)
+            FUNCT3_SLT:  staged_arith_result = {31'd0, arith_signed_lt_reg};
+            FUNCT3_SLTU: staged_arith_result = {31'd0, arith_unsigned_lt_reg};
+            default:     staged_arith_result = arith_sum_reg; // SUB uses FUNCT3_ADD
         endcase
     end
 
@@ -388,7 +406,7 @@ module alu #(
         if (launch_op) begin
             arith_a_reg      <= a;
             arith_b_reg      <= b;
-            arith_sub_reg    <= (alu_op != ALU_ADD);
+            arith_sub_reg    <= !launch_is_add_op;
             arith_b_sign_reg <= b[31];
         end
     end
@@ -466,36 +484,11 @@ module alu #(
             req_is_minmax_reg     <= launch_is_minmax_op;
             req_is_mul_reg        <= launch_is_mul_op;
             req_is_div_reg        <= launch_is_div_op;
-            case (alu_op)
-                ALU_DIV: begin
-                    div_is_signed <= 1'b1;
-                    div_rem_sel   <= 1'b0;
-                end
-                ALU_DIVU: begin
-                    div_is_signed <= 1'b0;
-                    div_rem_sel   <= 1'b0;
-                end
-                ALU_REM: begin
-                    div_is_signed <= 1'b1;
-                    div_rem_sel   <= 1'b1;
-                end
-                ALU_REMU: begin
-                    div_is_signed <= 1'b0;
-                    div_rem_sel   <= 1'b1;
-                end
-                default: begin
-                    div_is_signed <= 1'b0;
-                    div_rem_sel   <= 1'b0;
-                end
-            endcase
-
-            case (alu_op)
-                ALU_MUL:    mul_op_type <= 2'b00;
-                ALU_MULH:   mul_op_type <= 2'b01;
-                ALU_MULHSU: mul_op_type <= 2'b10;
-                ALU_MULHU:  mul_op_type <= 2'b11;
-                default:    mul_op_type <= 2'b00;
-            endcase
+            // M-extension sub-operation control comes from the low funct3
+            // bits: DIV/REM signedness, remainder select, and MUL variant.
+            div_is_signed         <= launch_is_div_op && !op_funct3[M_UNSIGNED_BIT];
+            div_rem_sel           <= launch_is_div_op && op_funct3[M_REM_BIT];
+            mul_op_type           <= launch_is_mul_op ? op_funct3[1:0] : 2'b00;
         end
     end
 
@@ -513,8 +506,8 @@ module alu #(
                 MINMAX_STAGE_COMPARE_CAPTURE: begin
                     minmax_signed_lt_reg          <= minmax_signed_lt;
                     minmax_unsigned_lt_reg        <= minmax_unsigned_lt;
-                    minmax_use_signed_compare_reg <= (req_op_reg == ALU_MIN) || (req_op_reg == ALU_MAX);
-                    minmax_is_min_op_reg          <= (req_op_reg == ALU_MIN) || (req_op_reg == ALU_MINU);
+                    minmax_use_signed_compare_reg <= !req_funct3[MINMAX_UNSIGNED_BIT];
+                    minmax_is_min_op_reg          <= !req_funct3[MINMAX_MAX_BIT];
                     minmax_state_reg              <= MINMAX_STAGE_COMPARE_SELECT;
                 end
                 MINMAX_STAGE_COMPARE_SELECT: begin
