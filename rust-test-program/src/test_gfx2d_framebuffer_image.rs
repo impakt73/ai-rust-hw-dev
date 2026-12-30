@@ -18,10 +18,11 @@ use core::ptr::{read_volatile, write_volatile};
 use riscv_rt::entry;
 use riscv_shared::bus::{
     gfx2d_frame_index_addr, gfx2d_framebuffer_base_addr, gfx2d_framebuffer_start_addr,
-    gfx2d_framebuffer_status_addr, gfx2d_framebuffer_stride_addr, is_valid_icepi_zero_sdram_range,
-    GFX2D_BASE, GFX2D_CHAR_MAP_OFFSET, GFX2D_FONT_OFFSET, GFX2D_FRAMEBUFFER_START_TRIGGER,
+    gfx2d_framebuffer_status_addr, gfx2d_framebuffer_stride_addr, gfx2d_layer_enable_addr,
+    gfx2d_scroll_x_addr, gfx2d_scroll_y_addr, is_valid_icepi_zero_sdram_range, GFX2D_BASE,
+    GFX2D_CHAR_MAP_OFFSET, GFX2D_FONT_OFFSET, GFX2D_FRAMEBUFFER_START_TRIGGER,
     GFX2D_FRAMEBUFFER_STATUS_BUSY, GFX2D_FRAMEBUFFER_STATUS_DONE, GFX2D_FRAMEBUFFER_STATUS_ERROR,
-    GFX2D_PALETTE_OFFSET, GFX2D_SCROLL_X_OFFSET, GFX2D_SCROLL_Y_OFFSET, ICEPI_ZERO_SDRAM_BASE,
+    GFX2D_LAYER_ENABLE_BACKGROUND, GFX2D_PALETTE_OFFSET, ICEPI_ZERO_SDRAM_BASE,
 };
 
 #[panic_handler]
@@ -38,8 +39,8 @@ const FRAME_BASE: u32 = ICEPI_ZERO_SDRAM_BASE + 0x0010_0000;
 const POLL_LIMIT: usize = 2_000_000;
 const PALETTE_ENTRIES: u32 = 256;
 
-const GFX2D_SCROLL_X_ADDR: u32 = GFX2D_BASE + GFX2D_SCROLL_X_OFFSET;
-const GFX2D_SCROLL_Y_ADDR: u32 = GFX2D_BASE + GFX2D_SCROLL_Y_OFFSET;
+const GFX2D_SCROLL_X_ADDR: u32 = gfx2d_scroll_x_addr(0);
+const GFX2D_SCROLL_Y_ADDR: u32 = gfx2d_scroll_y_addr(0);
 const GFX2D_FRAME_START_ADDR: u32 = gfx2d_framebuffer_start_addr();
 const GFX2D_FRAME_INDEX_ADDR: u32 = gfx2d_frame_index_addr();
 const GFX2D_FB_BASE_ADDR: u32 = gfx2d_framebuffer_base_addr();
@@ -598,6 +599,7 @@ fn main() -> ! {
     program_palette();
     program_font();
     program_char_map();
+    write_word(gfx2d_layer_enable_addr(), GFX2D_LAYER_ENABLE_BACKGROUND);
     render_and_wait(baseline_frame_index.wrapping_add(1));
     verify_frame();
     common::write_tohost(common::SUCCESS_CODE)

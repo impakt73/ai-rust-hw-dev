@@ -8,22 +8,25 @@
 // prefetch/swap scheduling, underrun discard, video enable latching, and the
 // FRAME_INDEX snapshot.
 //
-// The render-side line generator (character map/font/palette memories,
-// tile_lookup_pipe, line-renderer FSM, and frame-latched scroll) lives in
-// gfx2d_core, which is instantiated here. gfx2d_core accepts line requests
+// The render-side line generator (per-layer character maps, replicated font
+// and shared palette memories, per-layer tile_index_pipe lanes, palette
+// compositor, line-renderer FSM, and frame-latched layer configuration) lives
+// in gfx2d_core, which is instantiated here. gfx2d_core accepts line requests
 // (slot, line_y), renders one complete active scan line, and emits pixels plus
 // line commit to video_line_buffer. video_line_buffer stays in this display
 // wrapper so a future variant can choose a different consumer clock/slot
 // configuration.
 //
-// Wrapper-specific MMIO (SCROLL_X/Y, CONTROL, FRAME_INDEX, BUS_MASTER_ADDR) is
-// decoded here and drives gfx2d_core's RAM write ports and scroll inputs. This
-// is the extension boundary for future wrapper-specific registers/status.
+// Wrapper MMIO uses banked register decode: bank 0 holds CONTROL, FRAME_INDEX,
+// LAYER_ENABLE, and BUS_MASTER_ADDR; banks 1/2/3 hold per-layer SCROLL_X/Y for
+// background/foreground/UI. CHAR_MAP windows are selected per layer, font
+// writes are broadcast to all font copies, and the palette is shared.
 //
-// Frame-latched scroll: SCROLL_X/SCROLL_Y are snapshotted by gfx2d_core when
-// the line_y == 0 request is accepted (scanout issues line 0 at
-// vblank_start). Subsequent lines in the frame use the latched values, so
-// mid-frame scroll writes take effect on the next frame.
+// Frame-latched configuration: all per-layer SCROLL_X/Y values and
+// LAYER_ENABLE are snapshotted by gfx2d_core when the line_y == 0 request is
+// accepted (scanout issues line 0 at vblank_start). Subsequent lines in the
+// frame use the latched values, so mid-frame writes take effect on the next
+// frame.
 //
 // A request is accepted even if its target slot is still owned by the scanout
 // domain; gfx2d_core then waits for wr_slot_writable[slot] before issuing
@@ -80,19 +83,22 @@ module gfx2d_peripheral #(
     // -------------------------------------------------------------------------
     // Parameters / constants / localparams
     // -------------------------------------------------------------------------
-    // MMIO map (decoded by offset[15:12]; unused low bits alias within each block):
-    //   0x0000-0x0FFF registers (aligned 32-bit word accesses only; aliases every 0x20)
-    //   0x1000-0x1FFF CHAR_MAP RAM (byte access only; 0x1000-0x13FF canonical)
-    //   0x2000-0x2FFF PALETTE RAM (word access only; 0x2000-0x23FF canonical)
-    //   0x4000-0x7FFF FONT RAM (byte access only; 16 KiB)
+    // MMIO map (decoded by offset[15:12]; registers use banked decode):
+    //   0x0000-0x0FFF registers: offset[8:6] bank, offset[4:2] register index
+    //     bank 0: global registers, bank 1/2/3: layer 0/1/2 scroll registers
+    //   0x1000-0x1FFF per-layer CHAR_MAP RAM (byte access only; offset[11:10]
+    //     selects layer 0/1/2, offset[9:0] is tile address; layer 3 reserved)
+    //   0x2000-0x2FFF shared PALETTE RAM (word access only; 0x2000-0x23FF canonical)
+    //   0x4000-0x7FFF shared FONT RAM (byte access only; 16 KiB, broadcast to all copies)
     localparam logic [3:0] MMIO_REGION_REGS = 4'h0;
     localparam logic [3:0] MMIO_REGION_CHAR_MAP = 4'h1;
     localparam logic [3:0] MMIO_REGION_PALETTE = 4'h2;
-    localparam logic [2:0] REG_SCROLL_X = 3'd0;
-    localparam logic [2:0] REG_SCROLL_Y = 3'd1;
-    localparam logic [2:0] REG_CONTROL = 3'd2;
-    localparam logic [2:0] REG_FRAME_INDEX = 3'd3;
+    localparam logic [2:0] REG_CONTROL = 3'd0;
+    localparam logic [2:0] REG_FRAME_INDEX = 3'd1;
+    localparam logic [2:0] REG_LAYER_ENABLE = 3'd2;
     localparam logic [2:0] REG_BUS_MASTER_ADDR = 3'd4;
+    localparam int unsigned NUM_LAYERS = 3;
+    localparam logic [2:0] LAYER_ENABLE_RESET = 3'b001;
     localparam int unsigned ACTIVE_X_WIDTH =
         (VIDEO_ACTIVE_WIDTH <= 1) ? 1 : $clog2(VIDEO_ACTIVE_WIDTH);
     localparam int unsigned ACTIVE_Y_WIDTH =
@@ -146,6 +152,7 @@ module gfx2d_peripheral #(
     logic        periph_mem_d_valid;
     logic        periph_mem_d_ready;
     logic [15:0] periph_addr_offset;
+    logic [2:0]  periph_reg_bank;
     logic [2:0]  periph_reg_index;
     logic        periph_byte_access;
     logic        periph_word_access;
@@ -160,8 +167,9 @@ module gfx2d_peripheral #(
     logic        response_pending;
     // MMIO-visible registers and response path live in the render clock domain
     // (the bus_cdc_bridge peripheral target domain).
-    logic [31:0] scroll_x_reg;
-    logic [31:0] scroll_y_reg;
+    logic [31:0] scroll_x_reg [0:NUM_LAYERS-1];
+    logic [31:0] scroll_y_reg [0:NUM_LAYERS-1];
+    logic [2:0]  layer_enable_reg;
     logic        video_enable_reg;
     logic [31:0] frame_index_reg;
 
@@ -214,6 +222,7 @@ module gfx2d_peripheral #(
     logic [ACTIVE_Y_WIDTH-1:0] sync_active_y;
     logic [H_COUNTER_WIDTH-1:0] sync_scan_x;
     logic [V_COUNTER_WIDTH-1:0] sync_scan_y;
+    logic [1:0] char_ram_wlayer;
     logic [CHARMAP_ADDR_WIDTH-1:0] char_ram_waddr;
     logic [7:0] char_ram_wdata;
     logic       char_ram_we;
@@ -365,6 +374,7 @@ module gfx2d_peripheral #(
     assign periph_mem_d_valid = response_pending;
     assign periph_byte_access = (periph_mem_a_size == 2'b00);
     assign periph_word_access = (periph_mem_a_size == 2'b10) && (periph_mem_a_addr[1:0] == 2'b00);
+    assign periph_reg_bank = periph_addr_offset[8:6];
     assign periph_reg_index = periph_addr_offset[4:2];
 
     always_comb begin
@@ -382,7 +392,10 @@ module gfx2d_peripheral #(
         endcase
     end
 
-    assign char_ram_we = periph_mem_a_handshake && periph_mem_a_we && periph_char_map_access;
+    assign char_ram_wlayer = periph_addr_offset[11:10];
+    assign char_ram_we =
+        periph_mem_a_handshake && periph_mem_a_we && periph_char_map_access &&
+        (char_ram_wlayer != 2'd3);
     assign char_ram_waddr = CHARMAP_ADDR_WIDTH'(periph_addr_offset[CHARMAP_ADDR_WIDTH-1:0]);
     assign char_ram_wdata = periph_mem_a_wdata[7:0];
 
@@ -399,6 +412,7 @@ module gfx2d_peripheral #(
         periph_mem_a_handshake &&
         periph_reg_access &&
         periph_mem_a_we &&
+        (periph_reg_bank == 3'd0) &&
         (periph_reg_index == REG_BUS_MASTER_ADDR);
 
     assign video_skip = 1'b0;
@@ -407,8 +421,11 @@ module gfx2d_peripheral #(
     // shadow. All MMIO bridge handshakes and responses are local to render_clk.
     always_ff @(posedge render_clk) begin
         if (render_rst) begin
-            scroll_x_reg <= 32'h0000_0000;
-            scroll_y_reg <= 32'h0000_0000;
+            for (int layer = 0; layer < NUM_LAYERS; layer++) begin
+                scroll_x_reg[layer] <= 32'h0000_0000;
+                scroll_y_reg[layer] <= 32'h0000_0000;
+            end
+            layer_enable_reg <= LAYER_ENABLE_RESET;
             video_enable_reg <= 1'b0;
             frame_index_reg <= 32'h0000_0000;
             response_pending <= 1'b0;
@@ -429,20 +446,78 @@ module gfx2d_peripheral #(
 
                 if (periph_reg_access) begin
                     if (periph_mem_a_we) begin
-                        case (periph_reg_index)
-                            REG_SCROLL_X: scroll_x_reg <= periph_mem_a_wdata;
-                            REG_SCROLL_Y: scroll_y_reg <= periph_mem_a_wdata;
-                            REG_CONTROL: video_enable_reg <= periph_mem_a_wdata[0];
+                        case (periph_reg_bank)
+                            3'd0: begin
+                                case (periph_reg_index)
+                                    REG_CONTROL: video_enable_reg <= periph_mem_a_wdata[0];
+                                    REG_LAYER_ENABLE:
+                                        layer_enable_reg <= periph_mem_a_wdata[2:0];
+                                    default: begin
+                                    end
+                                endcase
+                            end
+                            3'd1: begin
+                                case (periph_reg_index)
+                                    3'd0: scroll_x_reg[0] <= periph_mem_a_wdata;
+                                    3'd1: scroll_y_reg[0] <= periph_mem_a_wdata;
+                                    default: begin
+                                    end
+                                endcase
+                            end
+                            3'd2: begin
+                                case (periph_reg_index)
+                                    3'd0: scroll_x_reg[1] <= periph_mem_a_wdata;
+                                    3'd1: scroll_y_reg[1] <= periph_mem_a_wdata;
+                                    default: begin
+                                    end
+                                endcase
+                            end
+                            3'd3: begin
+                                case (periph_reg_index)
+                                    3'd0: scroll_x_reg[2] <= periph_mem_a_wdata;
+                                    3'd1: scroll_y_reg[2] <= periph_mem_a_wdata;
+                                    default: begin
+                                    end
+                                endcase
+                            end
                             default: begin
                             end
                         endcase
                     end else begin
-                        case (periph_reg_index)
-                            REG_SCROLL_X: response_data <= scroll_x_reg;
-                            REG_SCROLL_Y: response_data <= scroll_y_reg;
-                            REG_CONTROL: response_data <= {31'h0000_0000, video_enable_reg};
-                            REG_FRAME_INDEX: response_data <= frame_index_reg;
-                            REG_BUS_MASTER_ADDR: response_data <= bus_master_addr_reg;
+                        case (periph_reg_bank)
+                            3'd0: begin
+                                case (periph_reg_index)
+                                    REG_CONTROL:
+                                        response_data <= {31'h0000_0000, video_enable_reg};
+                                    REG_FRAME_INDEX: response_data <= frame_index_reg;
+                                    REG_LAYER_ENABLE:
+                                        response_data <= {29'h0000_0000, layer_enable_reg};
+                                    REG_BUS_MASTER_ADDR:
+                                        response_data <= bus_master_addr_reg;
+                                    default: response_data <= 32'h0000_0000;
+                                endcase
+                            end
+                            3'd1: begin
+                                case (periph_reg_index)
+                                    3'd0: response_data <= scroll_x_reg[0];
+                                    3'd1: response_data <= scroll_y_reg[0];
+                                    default: response_data <= 32'h0000_0000;
+                                endcase
+                            end
+                            3'd2: begin
+                                case (periph_reg_index)
+                                    3'd0: response_data <= scroll_x_reg[1];
+                                    3'd1: response_data <= scroll_y_reg[1];
+                                    default: response_data <= 32'h0000_0000;
+                                endcase
+                            end
+                            3'd3: begin
+                                case (periph_reg_index)
+                                    3'd0: response_data <= scroll_x_reg[2];
+                                    3'd1: response_data <= scroll_y_reg[2];
+                                    default: response_data <= 32'h0000_0000;
+                                endcase
+                            end
                             default: response_data <= 32'h0000_0000;
                         endcase
                     end
@@ -616,9 +691,21 @@ module gfx2d_peripheral #(
     // -------------------------------------------------------------------------
     // Render core (memories + tile lookup + line renderer)
     // -------------------------------------------------------------------------
-    // gfx2d_core owns the tile/font/palette memories, tile_lookup_pipe, and
-    // line-renderer FSM/scroll latches. The wrapper owns the MMIO decode above
-    // and connects the core to video_line_buffer's render-domain side.
+    // gfx2d_core owns the per-layer tile/font memories, shared palette,
+    // tile_index_pipe lanes/compositor, and line-renderer FSM/config latches.
+    // The wrapper owns the MMIO decode above and connects the core to
+    // video_line_buffer's render-domain side.
+    logic [NUM_LAYERS*SCROLL_X_WIDTH-1:0] core_scroll_x;
+    logic [NUM_LAYERS*SCROLL_Y_WIDTH-1:0] core_scroll_y;
+    generate
+        for (genvar layer = 0; layer < NUM_LAYERS; layer++) begin : gen_core_scroll_bus
+            assign core_scroll_x[layer*SCROLL_X_WIDTH +: SCROLL_X_WIDTH] =
+                scroll_x_reg[layer][SCROLL_X_WIDTH-1:0];
+            assign core_scroll_y[layer*SCROLL_Y_WIDTH +: SCROLL_Y_WIDTH] =
+                scroll_y_reg[layer][SCROLL_Y_WIDTH-1:0];
+        end
+    endgenerate
+
     gfx2d_core #(
         .ACTIVE_WIDTH(VIDEO_ACTIVE_WIDTH),
         .ACTIVE_HEIGHT(VIDEO_ACTIVE_HEIGHT),
@@ -626,10 +713,12 @@ module gfx2d_peripheral #(
         .TILE_HEIGHT(TILE_HEIGHT),
         .TILE_COLUMNS(TILE_COLUMNS),
         .TILE_ROWS(TILE_ROWS),
-        .NUM_SLOTS(2)
+        .NUM_SLOTS(2),
+        .NUM_LAYERS(NUM_LAYERS)
     ) u_gfx2d_core (
         .clk(render_clk),
         .rst(render_rst),
+        .char_ram_wlayer(char_ram_wlayer),
         .char_ram_waddr(char_ram_waddr),
         .char_ram_wdata(char_ram_wdata),
         .char_ram_we(char_ram_we),
@@ -639,8 +728,9 @@ module gfx2d_peripheral #(
         .palette_ram_waddr(palette_ram_waddr),
         .palette_ram_wdata(palette_ram_wdata),
         .palette_ram_we(palette_ram_we),
-        .scroll_x(scroll_x_reg[SCROLL_X_WIDTH-1:0]),
-        .scroll_y(scroll_y_reg[SCROLL_Y_WIDTH-1:0]),
+        .scroll_x(core_scroll_x),
+        .scroll_y(core_scroll_y),
+        .layer_enable(layer_enable_reg),
         .line_req_valid(lb_wr_req_valid),
         .line_req_ready(lb_wr_req_ready),
         .line_req_slot(lb_wr_req_slot),

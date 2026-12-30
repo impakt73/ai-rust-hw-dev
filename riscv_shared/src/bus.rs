@@ -50,13 +50,28 @@ pub const ICEPI_ZERO_SDRAM_END: u32 = ICEPI_ZERO_SDRAM_BASE + ICEPI_ZERO_SDRAM_S
 /// GFX2D Peripheral (RTL, default geometry)
 pub const GFX2D_BASE: u32 = 0x3000_0000;
 pub const GFX2D_SIZE: u32 = 0x0000_8000;
-pub const GFX2D_SCROLL_X_OFFSET: u32 = 0x0000;
-pub const GFX2D_SCROLL_Y_OFFSET: u32 = 0x0004;
-pub const GFX2D_CONTROL_OFFSET: u32 = 0x0008;
-pub const GFX2D_FRAME_INDEX_OFFSET: u32 = 0x000C;
+
+/// GFX2D global register bank (bank 0) offsets
+pub const GFX2D_CONTROL_OFFSET: u32 = 0x0000;
+pub const GFX2D_FRAME_INDEX_OFFSET: u32 = 0x0004;
+pub const GFX2D_LAYER_ENABLE_OFFSET: u32 = 0x0008;
+pub const GFX2D_STATUS_OFFSET: u32 = 0x000C;
 pub const GFX2D_BUS_MASTER_ADDR_OFFSET: u32 = 0x0010;
+
+/// GFX2D layer register banks: bank 1/2/3 hold layer 0/1/2 SCROLL_X/SCROLL_Y.
+pub const GFX2D_LAYER_COUNT: u32 = 3;
+pub const GFX2D_LAYER_BANK_STRIDE: u32 = 0x0040;
+pub const GFX2D_LAYER0_SCROLL_X_OFFSET: u32 = 0x0040;
+pub const GFX2D_LAYER0_SCROLL_Y_OFFSET: u32 = 0x0044;
+pub const GFX2D_LAYER1_SCROLL_X_OFFSET: u32 = 0x0080;
+pub const GFX2D_LAYER1_SCROLL_Y_OFFSET: u32 = 0x0084;
+pub const GFX2D_LAYER2_SCROLL_X_OFFSET: u32 = 0x00C0;
+pub const GFX2D_LAYER2_SCROLL_Y_OFFSET: u32 = 0x00C4;
+
+/// GFX2D per-layer RAM windows
 pub const GFX2D_CHAR_MAP_OFFSET: u32 = 0x1000;
 pub const GFX2D_CHAR_MAP_SIZE: u32 = 0x0400;
+pub const GFX2D_CHAR_MAP_LAYER_STRIDE: u32 = 0x0400;
 pub const GFX2D_FONT_OFFSET: u32 = 0x4000;
 pub const GFX2D_FONT_SIZE: u32 = 0x4000;
 pub const GFX2D_PALETTE_OFFSET: u32 = 0x2000;
@@ -65,9 +80,52 @@ pub const GFX2D_PALETTE_SIZE: u32 = 0x0400;
 /// GFX2D CONTROL register bit masks
 pub const GFX2D_CONTROL_ENABLE: u32 = 1 << 0;
 
+/// GFX2D LAYER_ENABLE register bit masks (layer 0 background, 1 foreground, 2 UI).
+pub const GFX2D_LAYER_ENABLE_BACKGROUND: u32 = 1 << 0;
+pub const GFX2D_LAYER_ENABLE_FOREGROUND: u32 = 1 << 1;
+pub const GFX2D_LAYER_ENABLE_UI: u32 = 1 << 2;
+pub const GFX2D_LAYER_ENABLE_ALL: u32 =
+    GFX2D_LAYER_ENABLE_BACKGROUND | GFX2D_LAYER_ENABLE_FOREGROUND | GFX2D_LAYER_ENABLE_UI;
+pub const GFX2D_LAYER_ENABLE_RESET: u32 = GFX2D_LAYER_ENABLE_BACKGROUND;
+
 /// Returns the memory-mapped address of the GFX2D CONTROL register.
 pub const fn gfx2d_control_addr() -> u32 {
     GFX2D_BASE + GFX2D_CONTROL_OFFSET
+}
+
+/// Returns the memory-mapped address of the GFX2D LAYER_ENABLE register.
+pub const fn gfx2d_layer_enable_addr() -> u32 {
+    GFX2D_BASE + GFX2D_LAYER_ENABLE_OFFSET
+}
+
+/// Returns the offset of layer `layer`'s SCROLL_X register (0 <= layer < 3).
+pub const fn gfx2d_scroll_x_offset(layer: u32) -> u32 {
+    (layer + 1) * GFX2D_LAYER_BANK_STRIDE
+}
+
+/// Returns the offset of layer `layer`'s SCROLL_Y register (0 <= layer < 3).
+pub const fn gfx2d_scroll_y_offset(layer: u32) -> u32 {
+    gfx2d_scroll_x_offset(layer) + 4
+}
+
+/// Returns the memory-mapped address of layer `layer`'s SCROLL_X register.
+pub const fn gfx2d_scroll_x_addr(layer: u32) -> u32 {
+    GFX2D_BASE + gfx2d_scroll_x_offset(layer)
+}
+
+/// Returns the memory-mapped address of layer `layer`'s SCROLL_Y register.
+pub const fn gfx2d_scroll_y_addr(layer: u32) -> u32 {
+    GFX2D_BASE + gfx2d_scroll_y_offset(layer)
+}
+
+/// Returns the offset of layer `layer`'s CHAR_MAP window (0 <= layer < 3).
+pub const fn gfx2d_char_map_layer_offset(layer: u32) -> u32 {
+    GFX2D_CHAR_MAP_OFFSET + layer * GFX2D_CHAR_MAP_LAYER_STRIDE
+}
+
+/// Returns the memory-mapped address of layer `layer`'s CHAR_MAP window.
+pub const fn gfx2d_char_map_layer_addr(layer: u32) -> u32 {
+    GFX2D_BASE + gfx2d_char_map_layer_offset(layer)
 }
 
 /// Returns the memory-mapped address of the GFX2D BUS_MASTER_ADDR register.
@@ -84,10 +142,10 @@ pub const fn gfx2d_frame_index_addr() -> u32 {
 
 /// GFX2D framebuffer-variant register offsets (same MMIO aperture as the
 /// display peripheral, with a framebuffer-specific register layout).
-pub const GFX2D_FRAMEBUFFER_START_OFFSET: u32 = 0x0008;
+pub const GFX2D_FRAMEBUFFER_START_OFFSET: u32 = 0x0000;
 pub const GFX2D_FRAMEBUFFER_BASE_OFFSET: u32 = 0x0010;
 pub const GFX2D_FRAMEBUFFER_STRIDE_OFFSET: u32 = 0x0014;
-pub const GFX2D_FRAMEBUFFER_STATUS_OFFSET: u32 = 0x0018;
+pub const GFX2D_FRAMEBUFFER_STATUS_OFFSET: u32 = 0x000C;
 
 /// GFX2D framebuffer FRAME_START trigger bit mask.
 pub const GFX2D_FRAMEBUFFER_START_TRIGGER: u32 = 1 << 0;
@@ -428,13 +486,23 @@ pub fn is_valid_icepi_zero_sdram_range(addr: u32, size: u32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        gfx2d_frame_index_addr, gfx2d_framebuffer_base_addr, gfx2d_framebuffer_start_addr,
-        gfx2d_framebuffer_status_addr, gfx2d_framebuffer_stride_addr, is_rtl_peripheral_addr,
-        is_valid_dram_range, is_valid_icepi_zero_sdram_range, is_valid_sdram_range, DRAM_BASE,
-        DRAM_END, GFX2D_BASE, GFX2D_FRAMEBUFFER_BASE_OFFSET, GFX2D_FRAMEBUFFER_START_OFFSET,
+        gfx2d_bus_master_addr, gfx2d_char_map_layer_addr, gfx2d_char_map_layer_offset,
+        gfx2d_control_addr, gfx2d_frame_index_addr, gfx2d_framebuffer_base_addr,
+        gfx2d_framebuffer_start_addr, gfx2d_framebuffer_status_addr, gfx2d_framebuffer_stride_addr,
+        gfx2d_layer_enable_addr, gfx2d_scroll_x_addr, gfx2d_scroll_x_offset, gfx2d_scroll_y_addr,
+        gfx2d_scroll_y_offset, is_rtl_peripheral_addr, is_valid_dram_range,
+        is_valid_icepi_zero_sdram_range, is_valid_sdram_range, DRAM_BASE, DRAM_END, GFX2D_BASE,
+        GFX2D_BUS_MASTER_ADDR_OFFSET, GFX2D_CHAR_MAP_LAYER_STRIDE, GFX2D_CHAR_MAP_OFFSET,
+        GFX2D_CHAR_MAP_SIZE, GFX2D_CONTROL_OFFSET, GFX2D_FONT_OFFSET, GFX2D_FONT_SIZE,
+        GFX2D_FRAMEBUFFER_BASE_OFFSET, GFX2D_FRAMEBUFFER_START_OFFSET,
         GFX2D_FRAMEBUFFER_START_TRIGGER, GFX2D_FRAMEBUFFER_STATUS_BUSY,
         GFX2D_FRAMEBUFFER_STATUS_DONE, GFX2D_FRAMEBUFFER_STATUS_ERROR,
         GFX2D_FRAMEBUFFER_STATUS_OFFSET, GFX2D_FRAMEBUFFER_STRIDE_OFFSET, GFX2D_FRAME_INDEX_OFFSET,
+        GFX2D_LAYER0_SCROLL_X_OFFSET, GFX2D_LAYER0_SCROLL_Y_OFFSET, GFX2D_LAYER1_SCROLL_X_OFFSET,
+        GFX2D_LAYER1_SCROLL_Y_OFFSET, GFX2D_LAYER2_SCROLL_X_OFFSET, GFX2D_LAYER2_SCROLL_Y_OFFSET,
+        GFX2D_LAYER_ENABLE_ALL, GFX2D_LAYER_ENABLE_BACKGROUND, GFX2D_LAYER_ENABLE_FOREGROUND,
+        GFX2D_LAYER_ENABLE_OFFSET, GFX2D_LAYER_ENABLE_RESET, GFX2D_LAYER_ENABLE_UI,
+        GFX2D_PALETTE_OFFSET, GFX2D_PALETTE_SIZE, GFX2D_SIZE, GFX2D_STATUS_OFFSET,
         ICEPI_ZERO_SDRAM_BASE, ICEPI_ZERO_SDRAM_END, SDRAM_BASE, SDRAM_END,
     };
 
@@ -480,19 +548,67 @@ mod tests {
 
     #[test]
     fn gfx2d_framebuffer_constants_match_register_map() {
-        assert_eq!(GFX2D_FRAMEBUFFER_START_OFFSET, 0x0008);
-        assert_eq!(GFX2D_FRAME_INDEX_OFFSET, 0x000C);
+        assert_eq!(GFX2D_SIZE, 0x0000_8000);
+        assert_eq!(GFX2D_CONTROL_OFFSET, 0x0000);
+        assert_eq!(GFX2D_FRAME_INDEX_OFFSET, 0x0004);
+        assert_eq!(GFX2D_LAYER_ENABLE_OFFSET, 0x0008);
+        assert_eq!(GFX2D_STATUS_OFFSET, 0x000C);
+        assert_eq!(GFX2D_BUS_MASTER_ADDR_OFFSET, 0x0010);
+        assert_eq!(GFX2D_FRAMEBUFFER_STATUS_OFFSET, 0x000C);
+        assert_eq!(GFX2D_FRAMEBUFFER_START_OFFSET, 0x0000);
         assert_eq!(GFX2D_FRAMEBUFFER_BASE_OFFSET, 0x0010);
         assert_eq!(GFX2D_FRAMEBUFFER_STRIDE_OFFSET, 0x0014);
-        assert_eq!(GFX2D_FRAMEBUFFER_STATUS_OFFSET, 0x0018);
         assert_eq!(GFX2D_FRAMEBUFFER_START_TRIGGER, 0x0001);
         assert_eq!(GFX2D_FRAMEBUFFER_STATUS_BUSY, 0x0001);
         assert_eq!(GFX2D_FRAMEBUFFER_STATUS_DONE, 0x0002);
         assert_eq!(GFX2D_FRAMEBUFFER_STATUS_ERROR, 0x0004);
-        assert_eq!(gfx2d_framebuffer_start_addr(), GFX2D_BASE + 0x0008);
+        assert_eq!(gfx2d_framebuffer_start_addr(), GFX2D_BASE);
         assert_eq!(gfx2d_framebuffer_base_addr(), GFX2D_BASE + 0x0010);
         assert_eq!(gfx2d_framebuffer_stride_addr(), GFX2D_BASE + 0x0014);
-        assert_eq!(gfx2d_framebuffer_status_addr(), GFX2D_BASE + 0x0018);
-        assert_eq!(gfx2d_frame_index_addr(), GFX2D_BASE + 0x000C);
+        assert_eq!(gfx2d_framebuffer_status_addr(), GFX2D_BASE + 0x000C);
+        assert_eq!(gfx2d_frame_index_addr(), GFX2D_BASE + 0x0004);
+        assert_eq!(gfx2d_control_addr(), GFX2D_BASE);
+        assert_eq!(gfx2d_bus_master_addr(), GFX2D_BASE + 0x0010);
+    }
+
+    #[test]
+    fn gfx2d_layer_constants_match_register_map() {
+        assert_eq!(GFX2D_LAYER_ENABLE_BACKGROUND, 0x1);
+        assert_eq!(GFX2D_LAYER_ENABLE_FOREGROUND, 0x2);
+        assert_eq!(GFX2D_LAYER_ENABLE_UI, 0x4);
+        assert_eq!(GFX2D_LAYER_ENABLE_ALL, 0x7);
+        assert_eq!(GFX2D_LAYER_ENABLE_RESET, 0x1);
+        assert_eq!(gfx2d_layer_enable_addr(), GFX2D_BASE + 0x0008);
+        assert_eq!(GFX2D_LAYER0_SCROLL_X_OFFSET, 0x0040);
+        assert_eq!(GFX2D_LAYER0_SCROLL_Y_OFFSET, 0x0044);
+        assert_eq!(GFX2D_LAYER1_SCROLL_X_OFFSET, 0x0080);
+        assert_eq!(GFX2D_LAYER1_SCROLL_Y_OFFSET, 0x0084);
+        assert_eq!(GFX2D_LAYER2_SCROLL_X_OFFSET, 0x00C0);
+        assert_eq!(GFX2D_LAYER2_SCROLL_Y_OFFSET, 0x00C4);
+        for layer in 0..3u32 {
+            assert_eq!(gfx2d_scroll_x_offset(layer), 0x0040 + layer * 0x40);
+            assert_eq!(gfx2d_scroll_y_offset(layer), 0x0044 + layer * 0x40);
+            assert_eq!(
+                gfx2d_scroll_x_addr(layer),
+                GFX2D_BASE + 0x0040 + layer * 0x40
+            );
+            assert_eq!(
+                gfx2d_scroll_y_addr(layer),
+                GFX2D_BASE + 0x0044 + layer * 0x40
+            );
+            assert_eq!(
+                gfx2d_char_map_layer_offset(layer),
+                GFX2D_CHAR_MAP_OFFSET + layer * GFX2D_CHAR_MAP_LAYER_STRIDE
+            );
+            assert_eq!(
+                gfx2d_char_map_layer_addr(layer),
+                GFX2D_BASE + 0x1000 + layer * 0x400
+            );
+        }
+        assert_eq!(GFX2D_CHAR_MAP_SIZE, 0x0400);
+        assert_eq!(GFX2D_FONT_OFFSET, 0x4000);
+        assert_eq!(GFX2D_FONT_SIZE, 0x4000);
+        assert_eq!(GFX2D_PALETTE_OFFSET, 0x2000);
+        assert_eq!(GFX2D_PALETTE_SIZE, 0x0400);
     }
 }
