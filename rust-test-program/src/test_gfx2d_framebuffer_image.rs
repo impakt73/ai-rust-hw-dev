@@ -17,12 +17,14 @@ use core::panic::PanicInfo;
 use core::ptr::{read_volatile, write_volatile};
 use riscv_rt::entry;
 use riscv_shared::bus::{
-    gfx2d_frame_index_addr, gfx2d_framebuffer_base_addr, gfx2d_framebuffer_start_addr,
-    gfx2d_framebuffer_status_addr, gfx2d_framebuffer_stride_addr, gfx2d_layer_enable_addr,
-    gfx2d_scroll_x_addr, gfx2d_scroll_y_addr, is_valid_icepi_zero_sdram_range, GFX2D_BASE,
-    GFX2D_CHAR_MAP_OFFSET, GFX2D_FONT_OFFSET, GFX2D_FRAMEBUFFER_START_TRIGGER,
-    GFX2D_FRAMEBUFFER_STATUS_BUSY, GFX2D_FRAMEBUFFER_STATUS_DONE, GFX2D_FRAMEBUFFER_STATUS_ERROR,
-    GFX2D_LAYER_ENABLE_BACKGROUND, GFX2D_PALETTE_OFFSET, ICEPI_ZERO_SDRAM_BASE,
+    gfx2d_char_map_layer_addr, gfx2d_frame_index_addr, gfx2d_framebuffer_base_addr,
+    gfx2d_framebuffer_start_addr, gfx2d_framebuffer_status_addr, gfx2d_framebuffer_stride_addr,
+    gfx2d_layer_enable_addr, gfx2d_scroll_x_addr, gfx2d_scroll_y_addr,
+    is_valid_icepi_zero_sdram_range, GFX2D_BASE, GFX2D_CHAR_MAP_OFFSET, GFX2D_FONT_OFFSET,
+    GFX2D_FRAMEBUFFER_START_TRIGGER, GFX2D_FRAMEBUFFER_STATUS_BUSY, GFX2D_FRAMEBUFFER_STATUS_DONE,
+    GFX2D_FRAMEBUFFER_STATUS_ERROR, GFX2D_LAYER_ENABLE_ALL, GFX2D_LAYER_ENABLE_BACKGROUND,
+    GFX2D_LAYER_ENABLE_FOREGROUND, GFX2D_LAYER_ENABLE_UI, GFX2D_PALETTE_OFFSET,
+    ICEPI_ZERO_SDRAM_BASE,
 };
 
 #[panic_handler]
@@ -36,11 +38,10 @@ const TILE_COLUMNS: u32 = 32;
 const TILE_ROWS: u32 = 32;
 const FRAME_STRIDE: u32 = ACTIVE_WIDTH * 4;
 const FRAME_BASE: u32 = ICEPI_ZERO_SDRAM_BASE + 0x0010_0000;
+const SNAPSHOT_FRAME_BASE: u32 = ICEPI_ZERO_SDRAM_BASE + 0x0018_0000;
 const POLL_LIMIT: usize = 2_000_000;
 const PALETTE_ENTRIES: u32 = 256;
 
-const GFX2D_SCROLL_X_ADDR: u32 = gfx2d_scroll_x_addr(0);
-const GFX2D_SCROLL_Y_ADDR: u32 = gfx2d_scroll_y_addr(0);
 const GFX2D_FRAME_START_ADDR: u32 = gfx2d_framebuffer_start_addr();
 const GFX2D_FRAME_INDEX_ADDR: u32 = gfx2d_frame_index_addr();
 const GFX2D_FB_BASE_ADDR: u32 = gfx2d_framebuffer_base_addr();
@@ -71,6 +72,11 @@ const PAL_RAINBOW_COUNT: u32 = 32;
 const PAL_GRAY_START: u8 = 48;
 const PAL_GRAY_COUNT: u32 = 32;
 const PAL_NAMED_COUNT: u32 = 16;
+
+// Overlay layer palette entries (80..82 are unused by the background card).
+const PAL_LAYER_FG_A: u8 = 80;
+const PAL_LAYER_FG_B: u8 = 81;
+const PAL_LAYER_UI: u8 = 82;
 
 const PALETTE_NAMED: [u32; 16] = [
     0x000000, // black
@@ -118,6 +124,65 @@ const GLYPH_CHECKER2: u8 = 136;
 const GLYPH_VSTRIPES: u8 = 137;
 const GLYPH_HSTRIPES: u8 = 138;
 const GLYPH_DIAMOND: u8 = 139;
+
+// Multi-layer overlay glyphs. Foreground/UI palette index 0 is transparent.
+const GLYPH_TRANSPARENT: u8 = 140;
+const GLYPH_FG_CHECKER_A: u8 = 141;
+const GLYPH_FG_CHECKER_B: u8 = 142;
+const GLYPH_UI_TOP: u8 = 143;
+const GLYPH_UI_BOTTOM: u8 = 144;
+const GLYPH_UI_LEFT: u8 = 145;
+const GLYPH_UI_RIGHT: u8 = 146;
+const GLYPH_UI_TOP_LEFT: u8 = 147;
+const GLYPH_UI_TOP_RIGHT: u8 = 148;
+const GLYPH_UI_BOTTOM_LEFT: u8 = 149;
+const GLYPH_UI_BOTTOM_RIGHT: u8 = 150;
+
+const OVERLAY_TILE_X_MIN: u32 = 10;
+const OVERLAY_TILE_X_MAX: u32 = 23;
+const OVERLAY_TILE_Y_MIN: u32 = 7;
+const OVERLAY_TILE_Y_MAX: u32 = 20;
+
+#[derive(Clone, Copy)]
+struct LayerConfig {
+    layer_enable: u32,
+    bg_scroll_x: u32,
+    bg_scroll_y: u32,
+    fg_scroll_x: u32,
+    fg_scroll_y: u32,
+    ui_scroll_x: u32,
+    ui_scroll_y: u32,
+}
+
+const DEMO_LAYERS: LayerConfig = LayerConfig {
+    layer_enable: GFX2D_LAYER_ENABLE_ALL,
+    bg_scroll_x: 0,
+    bg_scroll_y: 0,
+    fg_scroll_x: 5,
+    fg_scroll_y: 3,
+    ui_scroll_x: 2,
+    ui_scroll_y: 1,
+};
+
+const SNAPSHOT_LAYERS: LayerConfig = LayerConfig {
+    layer_enable: GFX2D_LAYER_ENABLE_BACKGROUND | GFX2D_LAYER_ENABLE_FOREGROUND,
+    bg_scroll_x: 0,
+    bg_scroll_y: 0,
+    fg_scroll_x: 7,
+    fg_scroll_y: 9,
+    ui_scroll_x: 0,
+    ui_scroll_y: 0,
+};
+
+const NEXT_LAYERS: LayerConfig = LayerConfig {
+    layer_enable: GFX2D_LAYER_ENABLE_BACKGROUND | GFX2D_LAYER_ENABLE_UI,
+    bg_scroll_x: 3,
+    bg_scroll_y: 4,
+    fg_scroll_x: 0,
+    fg_scroll_y: 0,
+    ui_scroll_x: 9,
+    ui_scroll_y: 11,
+};
 
 const TITLE_START_TX: u32 = 8;
 const TITLE_START_TY: u32 = 7;
@@ -206,6 +271,12 @@ fn palette_color(index: u8) -> u32 {
         let step = index - u32::from(PAL_GRAY_START);
         let value = step * 255 / (PAL_GRAY_COUNT - 1);
         (value << 16) | (value << 8) | value
+    } else if index == u32::from(PAL_LAYER_FG_A) {
+        0x00FF4FA0
+    } else if index == u32::from(PAL_LAYER_FG_B) {
+        0x0070FF40
+    } else if index == u32::from(PAL_LAYER_UI) {
+        0x00FFD830
     } else {
         0
     }
@@ -299,6 +370,31 @@ fn make_pattern_glyph(glyph: u8, pattern: Pattern, color_a: u8, color_b: u8) {
                 color_b
             };
             write_glyph_pixel(glyph, y, x, color);
+        }
+    }
+}
+
+#[inline(never)]
+fn make_overlay_checker_glyph(glyph: u8, color: u8, invert: bool) {
+    for y in 0..8u32 {
+        for x in 0..8u32 {
+            let checker_phase = ((x / 4) + (y / 4)) & 1 == 0;
+            let use_color = if invert {
+                !checker_phase
+            } else {
+                checker_phase
+            };
+            write_glyph_pixel(glyph, y, x, if use_color { color } else { PAL_BLACK });
+        }
+    }
+}
+
+#[inline(never)]
+fn make_ui_edge_glyph(glyph: u8, color: u8, top: bool, bottom: bool, left: bool, right: bool) {
+    for y in 0..8u32 {
+        for x in 0..8u32 {
+            let edge = (top && y < 2) || (bottom && y >= 6) || (left && x < 2) || (right && x >= 6);
+            write_glyph_pixel(glyph, y, x, if edge { color } else { PAL_BLACK });
         }
     }
 }
@@ -460,6 +556,25 @@ fn program_font() {
     make_pattern_glyph(GLYPH_VSTRIPES, Pattern::Vertical4, PAL_GREEN, PAL_MAGENTA);
     make_pattern_glyph(GLYPH_HSTRIPES, Pattern::Horizontal4, PAL_WHITE, PAL_BLUE);
     make_pattern_glyph(GLYPH_DIAMOND, Pattern::Diamond, PAL_RED, PAL_CYAN);
+
+    make_solid_glyph(GLYPH_TRANSPARENT, PAL_BLACK);
+    make_overlay_checker_glyph(GLYPH_FG_CHECKER_A, PAL_LAYER_FG_A, false);
+    make_overlay_checker_glyph(GLYPH_FG_CHECKER_B, PAL_LAYER_FG_B, true);
+    make_ui_edge_glyph(GLYPH_UI_TOP, PAL_LAYER_UI, true, false, false, false);
+    make_ui_edge_glyph(GLYPH_UI_BOTTOM, PAL_LAYER_UI, false, true, false, false);
+    make_ui_edge_glyph(GLYPH_UI_LEFT, PAL_LAYER_UI, false, false, true, false);
+    make_ui_edge_glyph(GLYPH_UI_RIGHT, PAL_LAYER_UI, false, false, false, true);
+    make_ui_edge_glyph(GLYPH_UI_TOP_LEFT, PAL_LAYER_UI, true, false, true, false);
+    make_ui_edge_glyph(GLYPH_UI_TOP_RIGHT, PAL_LAYER_UI, true, false, false, true);
+    make_ui_edge_glyph(GLYPH_UI_BOTTOM_LEFT, PAL_LAYER_UI, false, true, true, false);
+    make_ui_edge_glyph(
+        GLYPH_UI_BOTTOM_RIGHT,
+        PAL_LAYER_UI,
+        false,
+        true,
+        false,
+        true,
+    );
 }
 
 fn program_char_map() {
@@ -467,6 +582,53 @@ fn program_char_map() {
         for tile_x in 0..TILE_COLUMNS {
             let addr = GFX2D_CHAR_MAP_BASE + tile_y * TILE_COLUMNS + tile_x;
             write_byte(addr, tile_glyph_at(tile_x, tile_y));
+        }
+    }
+}
+
+fn overlay_tile(tile_x: u32, tile_y: u32) -> bool {
+    (OVERLAY_TILE_X_MIN..=OVERLAY_TILE_X_MAX).contains(&tile_x)
+        && (OVERLAY_TILE_Y_MIN..=OVERLAY_TILE_Y_MAX).contains(&tile_y)
+}
+
+fn ui_frame_glyph(tile_x: u32, tile_y: u32) -> u8 {
+    if !overlay_tile(tile_x, tile_y) {
+        return GLYPH_TRANSPARENT;
+    }
+    let top = tile_y == OVERLAY_TILE_Y_MIN;
+    let bottom = tile_y == OVERLAY_TILE_Y_MAX;
+    let left = tile_x == OVERLAY_TILE_X_MIN;
+    let right = tile_x == OVERLAY_TILE_X_MAX;
+    match (top, bottom, left, right) {
+        (true, _, true, _) => GLYPH_UI_TOP_LEFT,
+        (true, _, _, true) => GLYPH_UI_TOP_RIGHT,
+        (_, true, true, _) => GLYPH_UI_BOTTOM_LEFT,
+        (_, true, _, true) => GLYPH_UI_BOTTOM_RIGHT,
+        (true, _, _, _) => GLYPH_UI_TOP,
+        (_, true, _, _) => GLYPH_UI_BOTTOM,
+        (_, _, true, _) => GLYPH_UI_LEFT,
+        (_, _, _, true) => GLYPH_UI_RIGHT,
+        _ => GLYPH_TRANSPARENT,
+    }
+}
+
+fn program_layer_char_maps() {
+    let fg_base = gfx2d_char_map_layer_addr(1);
+    let ui_base = gfx2d_char_map_layer_addr(2);
+    for tile_y in 0..TILE_ROWS {
+        for tile_x in 0..TILE_COLUMNS {
+            let index = tile_y * TILE_COLUMNS + tile_x;
+            let fg_glyph = if overlay_tile(tile_x, tile_y) {
+                if ((tile_x + tile_y) & 1) == 0 {
+                    GLYPH_FG_CHECKER_A
+                } else {
+                    GLYPH_FG_CHECKER_B
+                }
+            } else {
+                GLYPH_TRANSPARENT
+            };
+            write_byte(fg_base + index, fg_glyph);
+            write_byte(ui_base + index, ui_frame_glyph(tile_x, tile_y));
         }
     }
 }
@@ -529,10 +691,90 @@ fn glyph_pixel_index(glyph: u8, px: u32, py: u32) -> u8 {
     }
 }
 
-fn expected_word(x: u32, y: u32) -> u32 {
-    let glyph = tile_glyph_at(x / 8, y / 8);
-    let index = glyph_pixel_index(glyph, x % 8, y % 8);
+fn background_index(x: u32, y: u32, scroll_x: u32, scroll_y: u32) -> u8 {
+    let scrolled_x = (x + scroll_x) & 0xFF;
+    let scrolled_y = (y + scroll_y) & 0xFF;
+    let glyph = tile_glyph_at(scrolled_x / 8, scrolled_y / 8);
+    glyph_pixel_index(glyph, scrolled_x % 8, scrolled_y % 8)
+}
+
+fn foreground_index(x: u32, y: u32, scroll_x: u32, scroll_y: u32) -> u8 {
+    let scrolled_x = (x + scroll_x) & 0xFF;
+    let scrolled_y = (y + scroll_y) & 0xFF;
+    let tile_x = scrolled_x / 8;
+    let tile_y = scrolled_y / 8;
+    if !overlay_tile(tile_x, tile_y) {
+        return 0;
+    }
+    let glyph = if ((tile_x + tile_y) & 1) == 0 {
+        GLYPH_FG_CHECKER_A
+    } else {
+        GLYPH_FG_CHECKER_B
+    };
+    let px = scrolled_x % 8;
+    let py = scrolled_y % 8;
+    let checker_phase = ((px / 4) + (py / 4)) & 1 == 0;
+    let use_color = if glyph == GLYPH_FG_CHECKER_A {
+        checker_phase
+    } else {
+        !checker_phase
+    };
+    if !use_color {
+        0
+    } else if glyph == GLYPH_FG_CHECKER_A {
+        PAL_LAYER_FG_A
+    } else {
+        PAL_LAYER_FG_B
+    }
+}
+
+fn ui_index(x: u32, y: u32, scroll_x: u32, scroll_y: u32) -> u8 {
+    let scrolled_x = (x + scroll_x) & 0xFF;
+    let scrolled_y = (y + scroll_y) & 0xFF;
+    let tile_x = scrolled_x / 8;
+    let tile_y = scrolled_y / 8;
+    if !overlay_tile(tile_x, tile_y) {
+        return 0;
+    }
+    let top = tile_y == OVERLAY_TILE_Y_MIN;
+    let bottom = tile_y == OVERLAY_TILE_Y_MAX;
+    let left = tile_x == OVERLAY_TILE_X_MIN;
+    let right = tile_x == OVERLAY_TILE_X_MAX;
+    let px = scrolled_x % 8;
+    let py = scrolled_y % 8;
+    let on_border =
+        (top && py < 2) || (bottom && py >= 6) || (left && px < 2) || (right && px >= 6);
+    if on_border {
+        PAL_LAYER_UI
+    } else {
+        0
+    }
+}
+
+fn expected_word(config: &LayerConfig, x: u32, y: u32) -> u32 {
+    let ui = ui_index(x, y, config.ui_scroll_x, config.ui_scroll_y);
+    let fg = foreground_index(x, y, config.fg_scroll_x, config.fg_scroll_y);
+    let bg = background_index(x, y, config.bg_scroll_x, config.bg_scroll_y);
+    let index = if (config.layer_enable & GFX2D_LAYER_ENABLE_UI) != 0 && ui != 0 {
+        ui
+    } else if (config.layer_enable & GFX2D_LAYER_ENABLE_FOREGROUND) != 0 && fg != 0 {
+        fg
+    } else if (config.layer_enable & GFX2D_LAYER_ENABLE_BACKGROUND) != 0 {
+        bg
+    } else {
+        0
+    };
     palette_color(index)
+}
+
+fn configure_layers(config: &LayerConfig) {
+    write_word(gfx2d_scroll_x_addr(0), config.bg_scroll_x);
+    write_word(gfx2d_scroll_y_addr(0), config.bg_scroll_y);
+    write_word(gfx2d_scroll_x_addr(1), config.fg_scroll_x);
+    write_word(gfx2d_scroll_y_addr(1), config.fg_scroll_y);
+    write_word(gfx2d_scroll_x_addr(2), config.ui_scroll_x);
+    write_word(gfx2d_scroll_y_addr(2), config.ui_scroll_y);
+    write_word(gfx2d_layer_enable_addr(), config.layer_enable);
 }
 
 fn wait_for_idle_baseline() -> u32 {
@@ -549,18 +791,17 @@ fn wait_for_idle_baseline() -> u32 {
     }
 }
 
-fn render_and_wait(expected_frame_index: u32) {
+fn trigger_frame(base: u32) {
     let span = (ACTIVE_HEIGHT - 1) * FRAME_STRIDE + ACTIVE_WIDTH * 4;
-    if !is_valid_icepi_zero_sdram_range(FRAME_BASE, span) {
+    if !is_valid_icepi_zero_sdram_range(base, span) {
         fail();
     }
-
-    write_word(GFX2D_SCROLL_X_ADDR, 0);
-    write_word(GFX2D_SCROLL_Y_ADDR, 0);
-    write_word(GFX2D_FB_BASE_ADDR, FRAME_BASE);
+    write_word(GFX2D_FB_BASE_ADDR, base);
     write_word(GFX2D_FB_STRIDE_ADDR, FRAME_STRIDE);
     write_word(GFX2D_FRAME_START_ADDR, GFX2D_FRAMEBUFFER_START_TRIGGER);
+}
 
+fn wait_for_frame(expected_frame_index: u32) {
     let mut polls = 0usize;
     let status = loop {
         let status = read_word(GFX2D_STATUS_ADDR);
@@ -581,12 +822,18 @@ fn render_and_wait(expected_frame_index: u32) {
     }
 }
 
-fn verify_frame() {
+fn render_and_wait(base: u32, config: &LayerConfig, expected_frame_index: u32) {
+    configure_layers(config);
+    trigger_frame(base);
+    wait_for_frame(expected_frame_index);
+}
+
+fn verify_frame(base: u32, config: &LayerConfig) {
     for y in 0..ACTIVE_HEIGHT {
-        let row_base = FRAME_BASE + y * FRAME_STRIDE;
+        let row_base = base + y * FRAME_STRIDE;
         for x in 0..ACTIVE_WIDTH {
             let addr = row_base + x * 4;
-            if read_word(addr) != expected_word(x, y) {
+            if read_word(addr) != expected_word(config, x, y) {
                 fail();
             }
         }
@@ -599,8 +846,34 @@ fn main() -> ! {
     program_palette();
     program_font();
     program_char_map();
-    write_word(gfx2d_layer_enable_addr(), GFX2D_LAYER_ENABLE_BACKGROUND);
-    render_and_wait(baseline_frame_index.wrapping_add(1));
-    verify_frame();
+    program_layer_char_maps();
+
+    // Final multi-layer demo image captured by fpga-host --dump-image.
+    render_and_wait(
+        FRAME_BASE,
+        &DEMO_LAYERS,
+        baseline_frame_index.wrapping_add(1),
+    );
+    verify_frame(FRAME_BASE, &DEMO_LAYERS);
+
+    // Trigger snapshots all per-layer scrolls and LAYER_ENABLE. Write the next
+    // configuration while busy; the in-flight frame must still match the
+    // trigger-time configuration.
+    configure_layers(&SNAPSHOT_LAYERS);
+    trigger_frame(SNAPSHOT_FRAME_BASE);
+    configure_layers(&NEXT_LAYERS);
+    // A busy trigger is ignored.
+    write_word(GFX2D_FRAME_START_ADDR, GFX2D_FRAMEBUFFER_START_TRIGGER);
+    wait_for_frame(baseline_frame_index.wrapping_add(2));
+    verify_frame(SNAPSHOT_FRAME_BASE, &SNAPSHOT_LAYERS);
+
+    // Registers retained the writes made while busy, so the next trigger uses
+    // the new layer-enable and scroll configuration.
+    trigger_frame(SNAPSHOT_FRAME_BASE);
+    wait_for_frame(baseline_frame_index.wrapping_add(3));
+    verify_frame(SNAPSHOT_FRAME_BASE, &NEXT_LAYERS);
+
+    // Final demo framebuffer remains intact.
+    verify_frame(FRAME_BASE, &DEMO_LAYERS);
     common::write_tohost(common::SUCCESS_CODE)
 }
