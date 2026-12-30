@@ -17,18 +17,20 @@
 //     asynchronously; all crossings use cdc_handshake/ff_sync and the
 //     dual-clock line buffer.
 //
-// MMIO map (decoded by offset[15:12]; unused low bits alias within each block):
-//   0x0000-0x0FFF registers (aligned 32-bit word accesses only; aliases every 0x20)
-//   0x0000 SCROLL_X            RW
-//   0x0004 SCROLL_Y            RW
-//   0x0008 FRAME_START         WO trigger (bit 0 = 1 starts a frame while idle)
-//   0x000C FRAME_INDEX         RO completed frame count
-//   0x0010 FRAMEBUFFER_BASE    RW 32-bit byte address (4-byte aligned)
-//   0x0014 FRAMEBUFFER_STRIDE  RW 32-bit byte stride (>= ACTIVE_WIDTH * 4)
-//   0x0018 STATUS              RO bit 0 BUSY, bit 1 DONE, bit 2 ERROR
-//   0x1000-0x1FFF CHAR_MAP RAM  WO byte access only (0x1000-0x13FF canonical)
-//   0x2000-0x2FFF PALETTE RAM   WO word access only (0x2000-0x23FF canonical)
-//   0x4000-0x7FFF FONT RAM      WO byte access only (16 KiB)
+// MMIO map (decoded by offset[15:12]; registers use banked decode):
+//   0x0000-0x0FFF registers: offset[8:6] bank, offset[4:2] register index
+//     bank 0 global:
+//       0x0000 FRAME_START         WO trigger (bit 0 = 1 starts a frame while idle)
+//       0x0004 FRAME_INDEX         RO completed frame count
+//       0x0008 LAYER_ENABLE        RW layer enable bits (reset 3'b001)
+//       0x000C STATUS              RO bit 0 BUSY, bit 1 DONE, bit 2 ERROR
+//       0x0010 FRAMEBUFFER_BASE    RW 32-bit byte address (4-byte aligned)
+//       0x0014 FRAMEBUFFER_STRIDE  RW 32-bit byte stride (>= ACTIVE_WIDTH * 4)
+//     bank 1/2/3: layer 0/1/2 SCROLL_X (offset +0x00) and SCROLL_Y (+0x04)
+//   0x1000-0x1FFF per-layer CHAR_MAP RAM (byte access only; offset[11:10]
+//     selects layer 0/1/2, offset[9:0] is tile address; layer 3 reserved)
+//   0x2000-0x2FFF shared PALETTE RAM (WO word access only; 0x2000-0x23FF canonical)
+//   0x4000-0x7FFF shared FONT RAM (WO byte access only; 16 KiB, broadcast to all copies)
 //
 // Frame trigger semantics:
 //   - A valid trigger while idle latches the scroll values, framebuffer base,
@@ -84,13 +86,14 @@ module gfx2d_framebuffer_peripheral #(
     localparam logic [3:0] MMIO_REGION_REGS = 4'h0;
     localparam logic [3:0] MMIO_REGION_CHAR_MAP = 4'h1;
     localparam logic [3:0] MMIO_REGION_PALETTE = 4'h2;
-    localparam logic [2:0] REG_SCROLL_X = 3'd0;
-    localparam logic [2:0] REG_SCROLL_Y = 3'd1;
-    localparam logic [2:0] REG_FRAME_START = 3'd2;
-    localparam logic [2:0] REG_FRAME_INDEX = 3'd3;
+    localparam logic [2:0] REG_FRAME_START = 3'd0;
+    localparam logic [2:0] REG_FRAME_INDEX = 3'd1;
+    localparam logic [2:0] REG_LAYER_ENABLE = 3'd2;
+    localparam logic [2:0] REG_STATUS = 3'd3;
     localparam logic [2:0] REG_FRAMEBUFFER_BASE = 3'd4;
     localparam logic [2:0] REG_FRAMEBUFFER_STRIDE = 3'd5;
-    localparam logic [2:0] REG_STATUS = 3'd6;
+    localparam int unsigned NUM_LAYERS = 3;
+    localparam logic [2:0] LAYER_ENABLE_RESET = 3'b001;
     localparam int unsigned ACTIVE_X_WIDTH =
         (ACTIVE_WIDTH <= 1) ? 1 : $clog2(ACTIVE_WIDTH);
     localparam int unsigned ACTIVE_Y_WIDTH =
@@ -217,6 +220,7 @@ module gfx2d_framebuffer_peripheral #(
     logic        periph_char_map_access;
     logic        periph_font_access;
     logic        periph_palette_access;
+    logic [1:0]  char_ram_wlayer;
     logic [CHARMAP_ADDR_WIDTH-1:0] char_ram_waddr;
     logic [7:0]  char_ram_wdata;
     logic        char_ram_we;
@@ -229,11 +233,13 @@ module gfx2d_framebuffer_peripheral #(
     logic        frame_busy_reg;
     logic        core_renderer_idle_unused;
 
+    logic [2:0]  periph_reg_bank;
     logic [2:0]  periph_reg_index;
 
     assign periph_mem_a_handshake = periph_mem_a_valid && periph_mem_a_ready;
     assign periph_mem_d_handshake = periph_mem_d_valid && periph_mem_d_ready;
     assign periph_addr_offset = periph_mem_a_addr[15:0];
+    assign periph_reg_bank = periph_addr_offset[8:6];
     assign periph_reg_index = periph_addr_offset[4:2];
     // The CDC bridge keeps periph_mem_a_valid low while render_rst is asserted,
     // so ready does not need a combinational reset dependency here. Keeping
@@ -264,9 +270,10 @@ module gfx2d_framebuffer_peripheral #(
     // clears after the final line is written/drained and the writer and line
     // scheduler are done, so gating on it avoids same-address dual-port RAM
     // read/write collisions. Writes while BUSY are acknowledged and dropped.
+    assign char_ram_wlayer = periph_addr_offset[11:10];
     assign char_ram_we =
         periph_mem_a_handshake && periph_mem_a_we && periph_char_map_access &&
-        !frame_busy_reg;
+        (char_ram_wlayer != 2'd3) && !frame_busy_reg;
     assign char_ram_waddr = CHARMAP_ADDR_WIDTH'(periph_addr_offset[CHARMAP_ADDR_WIDTH-1:0]);
     assign char_ram_wdata = periph_mem_a_wdata[7:0];
 
@@ -284,8 +291,9 @@ module gfx2d_framebuffer_peripheral #(
     // -------------------------------------------------------------------------
     // Render/MMIO domain state and frame control
     // -------------------------------------------------------------------------
-    logic [31:0] scroll_x_reg;
-    logic [31:0] scroll_y_reg;
+    logic [31:0] scroll_x_reg [0:NUM_LAYERS-1];
+    logic [31:0] scroll_y_reg [0:NUM_LAYERS-1];
+    logic [2:0]  layer_enable_reg;
     logic [31:0] framebuffer_base_reg;
     logic [31:0] framebuffer_stride_reg;
     logic [31:0] frame_index_reg;
@@ -296,8 +304,9 @@ module gfx2d_framebuffer_peripheral #(
 
     logic [31:0] frame_base_latched;
     logic [31:0] frame_stride_latched;
-    logic [31:0] frame_scroll_x_latched;
-    logic [31:0] frame_scroll_y_latched;
+    logic [31:0] frame_scroll_x_latched [0:NUM_LAYERS-1];
+    logic [31:0] frame_scroll_y_latched [0:NUM_LAYERS-1];
+    logic [2:0]  frame_layer_enable_latched;
 
     logic        frame_cmd_valid_reg;
     logic        frame_cmd_ready;
@@ -363,8 +372,14 @@ module gfx2d_framebuffer_peripheral #(
 
     always_ff @(posedge render_clk) begin
         if (render_rst) begin
-            scroll_x_reg <= 32'h0000_0000;
-            scroll_y_reg <= 32'h0000_0000;
+            for (int layer = 0; layer < NUM_LAYERS; layer++) begin
+                scroll_x_reg[layer] <= 32'h0000_0000;
+                scroll_y_reg[layer] <= 32'h0000_0000;
+                frame_scroll_x_latched[layer] <= 32'h0000_0000;
+                frame_scroll_y_latched[layer] <= 32'h0000_0000;
+            end
+            layer_enable_reg <= LAYER_ENABLE_RESET;
+            frame_layer_enable_latched <= LAYER_ENABLE_RESET;
             framebuffer_base_reg <= 32'h0000_0000;
             framebuffer_stride_reg <= 32'h0000_0000;
             frame_base_valid_reg <= 1'b1;
@@ -376,8 +391,6 @@ module gfx2d_framebuffer_peripheral #(
             frame_error_reg <= 1'b0;
             frame_base_latched <= 32'h0000_0000;
             frame_stride_latched <= 32'h0000_0000;
-            frame_scroll_x_latched <= 32'h0000_0000;
-            frame_scroll_y_latched <= 32'h0000_0000;
             frame_cmd_valid_reg <= 1'b0;
             response_pending <= 1'b0;
             render_overflow_prev <= 1'b0;
@@ -400,51 +413,114 @@ module gfx2d_framebuffer_peripheral #(
 
                 if (periph_reg_access) begin
                     if (periph_mem_a_we) begin
-                        case (periph_reg_index)
-                            REG_SCROLL_X: scroll_x_reg <= periph_mem_a_wdata;
-                            REG_SCROLL_Y: scroll_y_reg <= periph_mem_a_wdata;
-                            REG_FRAME_START: begin
-                                if (periph_mem_a_wdata[0] && !frame_busy_reg) begin
-                                    if (frame_cfg_valid_reg) begin
-                                        frame_busy_reg <= 1'b1;
-                                        frame_done_reg <= 1'b0;
-                                        frame_error_reg <= 1'b0;
-                                        frame_base_latched <= framebuffer_base_reg;
-                                        frame_stride_latched <= framebuffer_stride_reg;
-                                        frame_scroll_x_latched <= scroll_x_reg;
-                                        frame_scroll_y_latched <= scroll_y_reg;
-                                        frame_cmd_valid_reg <= 1'b1;
-                                    end else begin
-                                        frame_error_reg <= 1'b1;
+                        case (periph_reg_bank)
+                            3'd0: begin
+                                case (periph_reg_index)
+                                    REG_FRAME_START: begin
+                                        if (periph_mem_a_wdata[0] && !frame_busy_reg) begin
+                                            if (frame_cfg_valid_reg) begin
+                                                frame_busy_reg <= 1'b1;
+                                                frame_done_reg <= 1'b0;
+                                                frame_error_reg <= 1'b0;
+                                                frame_base_latched <= framebuffer_base_reg;
+                                                frame_stride_latched <= framebuffer_stride_reg;
+                                                for (int layer = 0; layer < NUM_LAYERS; layer++) begin
+                                                    frame_scroll_x_latched[layer] <=
+                                                        scroll_x_reg[layer];
+                                                    frame_scroll_y_latched[layer] <=
+                                                        scroll_y_reg[layer];
+                                                end
+                                                frame_layer_enable_latched <= layer_enable_reg;
+                                                frame_cmd_valid_reg <= 1'b1;
+                                            end else begin
+                                                frame_error_reg <= 1'b1;
+                                            end
+                                        end
                                     end
-                                end
+                                    REG_LAYER_ENABLE:
+                                        layer_enable_reg <= periph_mem_a_wdata[2:0];
+                                    REG_FRAMEBUFFER_BASE: begin
+                                        framebuffer_base_reg <= periph_mem_a_wdata;
+                                        frame_base_valid_reg <= frame_base_write_valid;
+                                        frame_cfg_valid_reg <=
+                                            frame_base_write_valid && frame_stride_valid_reg;
+                                    end
+                                    REG_FRAMEBUFFER_STRIDE: begin
+                                        framebuffer_stride_reg <= periph_mem_a_wdata;
+                                        frame_stride_valid_reg <= frame_stride_write_valid;
+                                        frame_cfg_valid_reg <=
+                                            frame_base_valid_reg && frame_stride_write_valid;
+                                    end
+                                    default: begin
+                                    end
+                                endcase
                             end
-                            REG_FRAMEBUFFER_BASE: begin
-                                framebuffer_base_reg <= periph_mem_a_wdata;
-                                frame_base_valid_reg <= frame_base_write_valid;
-                                frame_cfg_valid_reg <=
-                                    frame_base_write_valid && frame_stride_valid_reg;
+                            3'd1: begin
+                                case (periph_reg_index)
+                                    3'd0: scroll_x_reg[0] <= periph_mem_a_wdata;
+                                    3'd1: scroll_y_reg[0] <= periph_mem_a_wdata;
+                                    default: begin
+                                    end
+                                endcase
                             end
-                            REG_FRAMEBUFFER_STRIDE: begin
-                                framebuffer_stride_reg <= periph_mem_a_wdata;
-                                frame_stride_valid_reg <= frame_stride_write_valid;
-                                frame_cfg_valid_reg <=
-                                    frame_base_valid_reg && frame_stride_write_valid;
+                            3'd2: begin
+                                case (periph_reg_index)
+                                    3'd0: scroll_x_reg[1] <= periph_mem_a_wdata;
+                                    3'd1: scroll_y_reg[1] <= periph_mem_a_wdata;
+                                    default: begin
+                                    end
+                                endcase
+                            end
+                            3'd3: begin
+                                case (periph_reg_index)
+                                    3'd0: scroll_x_reg[2] <= periph_mem_a_wdata;
+                                    3'd1: scroll_y_reg[2] <= periph_mem_a_wdata;
+                                    default: begin
+                                    end
+                                endcase
                             end
                             default: begin
                             end
                         endcase
                     end else begin
-                        case (periph_reg_index)
-                            REG_SCROLL_X: response_data <= scroll_x_reg;
-                            REG_SCROLL_Y: response_data <= scroll_y_reg;
-                            REG_FRAME_START: response_data <= 32'h0000_0000;
-                            REG_FRAME_INDEX: response_data <= frame_index_reg;
-                            REG_FRAMEBUFFER_BASE: response_data <= framebuffer_base_reg;
-                            REG_FRAMEBUFFER_STRIDE: response_data <= framebuffer_stride_reg;
-                            REG_STATUS: response_data <= {
-                                29'b0, frame_error_reg, frame_done_reg, frame_busy_reg
-                            };
+                        case (periph_reg_bank)
+                            3'd0: begin
+                                case (periph_reg_index)
+                                    REG_FRAME_START: response_data <= 32'h0000_0000;
+                                    REG_FRAME_INDEX: response_data <= frame_index_reg;
+                                    REG_LAYER_ENABLE:
+                                        response_data <= {29'h0000_0000, layer_enable_reg};
+                                    REG_STATUS: response_data <= {
+                                        29'b0, frame_error_reg, frame_done_reg, frame_busy_reg
+                                    };
+                                    REG_FRAMEBUFFER_BASE:
+                                        response_data <= framebuffer_base_reg;
+                                    REG_FRAMEBUFFER_STRIDE:
+                                        response_data <= framebuffer_stride_reg;
+                                    default: response_data <= 32'h0000_0000;
+                                endcase
+                            end
+                            3'd1: begin
+                                case (periph_reg_index)
+                                    3'd0: response_data <= scroll_x_reg[0];
+                                    3'd1: response_data <= scroll_y_reg[0];
+                                    default: response_data <= 32'h0000_0000;
+                                endcase
+                            end
+                            3'd2: begin
+                                case (periph_reg_index)
+                                    3'd0: response_data <= scroll_x_reg[1];
+                                    3'd1: response_data <= scroll_y_reg[1];
+                                    default: response_data <= 32'h0000_0000;
+                                endcase
+                            end
+                            3'd3: begin
+                                case (periph_reg_index)
+                                    3'd0: response_data <= scroll_x_reg[2];
+                                    3'd1: response_data <= scroll_y_reg[2];
+                                    default: response_data <= 32'h0000_0000;
+                                endcase
+                            end
                             default: response_data <= 32'h0000_0000;
                         endcase
                     end
@@ -540,6 +616,17 @@ module gfx2d_framebuffer_peripheral #(
     // -------------------------------------------------------------------------
     // Render core (memories + tile lookup + line renderer)
     // -------------------------------------------------------------------------
+    logic [NUM_LAYERS*SCROLL_X_WIDTH-1:0] core_scroll_x;
+    logic [NUM_LAYERS*SCROLL_Y_WIDTH-1:0] core_scroll_y;
+    generate
+        for (genvar layer = 0; layer < NUM_LAYERS; layer++) begin : gen_core_scroll_bus
+            assign core_scroll_x[layer*SCROLL_X_WIDTH +: SCROLL_X_WIDTH] =
+                frame_scroll_x_latched[layer][SCROLL_X_WIDTH-1:0];
+            assign core_scroll_y[layer*SCROLL_Y_WIDTH +: SCROLL_Y_WIDTH] =
+                frame_scroll_y_latched[layer][SCROLL_Y_WIDTH-1:0];
+        end
+    endgenerate
+
     gfx2d_core #(
         .ACTIVE_WIDTH(ACTIVE_WIDTH),
         .ACTIVE_HEIGHT(ACTIVE_HEIGHT),
@@ -547,10 +634,12 @@ module gfx2d_framebuffer_peripheral #(
         .TILE_HEIGHT(TILE_HEIGHT),
         .TILE_COLUMNS(TILE_COLUMNS),
         .TILE_ROWS(TILE_ROWS),
-        .NUM_SLOTS(2)
+        .NUM_SLOTS(2),
+        .NUM_LAYERS(NUM_LAYERS)
     ) u_gfx2d_core (
         .clk(render_clk),
         .rst(render_rst),
+        .char_ram_wlayer(char_ram_wlayer),
         .char_ram_waddr(char_ram_waddr),
         .char_ram_wdata(char_ram_wdata),
         .char_ram_we(char_ram_we),
@@ -560,8 +649,9 @@ module gfx2d_framebuffer_peripheral #(
         .palette_ram_waddr(palette_ram_waddr),
         .palette_ram_wdata(palette_ram_wdata),
         .palette_ram_we(palette_ram_we),
-        .scroll_x(frame_scroll_x_latched[SCROLL_X_WIDTH-1:0]),
-        .scroll_y(frame_scroll_y_latched[SCROLL_Y_WIDTH-1:0]),
+        .scroll_x(core_scroll_x),
+        .scroll_y(core_scroll_y),
+        .layer_enable(frame_layer_enable_latched),
         .line_req_valid(lb_wr_req_valid),
         .line_req_ready(lb_wr_req_ready),
         .line_req_slot(lb_wr_req_slot),

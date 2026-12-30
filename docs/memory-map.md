@@ -117,107 +117,177 @@ The DMA device provides hardware-accelerated memory-to-memory transfers.
 
 ### GFX2D Peripheral (0x30000000)
 
-Tile/sprite text renderer control space plus the three video-clocked RAMs that back
-the renderer.
+Three-layer tile/sprite text renderer control space plus the RAMs that back
+the renderer. Layer 0 is the background, layer 1 is the foreground, and layer 2
+is the UI overlay; fixed priority is `UI > Foreground > Background`. Foreground
+and UI use palette-index-0 cutout transparency, while background palette index
+0 is opaque. All layers share one palette; the compositor selects an 8-bit
+palette index before the shared palette lookup and emits a single 24-bit RGB
+stream. Fractional alpha blending is not supported.
 
-| Offset | Region/Register | Access | Description |
-|--------|-----------------|--------|-------------|
-| 0x0000 | SCROLL_X        | RW     | Horizontal scroll value, word access only |
-| 0x0004 | SCROLL_Y        | RW     | Vertical scroll value, word access only |
-| 0x0008 | CONTROL         | RW     | Bit 0 enables video output; bits [31:1] are reserved. Reset = 0, so video starts disabled until enabled by software |
-| 0x000C | FRAME_INDEX     | RO     | Frame index: resets to 0 and increments on each `frame_start` pulse |
-| 0x0010 | BUS_MASTER_ADDR | RW     | Non-zero value triggers a one-time 32-bit bus master read-modify-write: reads the word at that address, bitwise-inverts it, and writes it back in place; reads back the pending address and clears to 0 after completion |
-| 0x1000-0x13FF | CHAR_MAP RAM | WO | 8-bit tile IDs, byte access only (aliases in the 0x1000-0x1FFF block) |
-| 0x2000-0x23FF | PALETTE RAM | WO | 24-bit RGB entries in 32-bit words, word access only (aliases in the 0x2000-0x2FFF block) |
-| 0x4000-0x7FFF | FONT RAM | WO | 8-bit per-pixel palette indices, byte access only |
+**Region 0 (`0x0000-0x0FFF`): registers**
 
-- **Size:** 32 KiB window (`0x30000000 – 0x30007FFF`) in the default 32x32-tile configuration.
-- **Decode:** Regions are selected by `offset[15:12]`; registers alias every 32 bytes, CHAR_MAP and
-  PALETTE alias within their 4 KiB decode blocks, and FONT occupies the full 16 KiB block.
-- **Access sizes:** `SCROLL_X`, `SCROLL_Y`, `CONTROL`, `FRAME_INDEX`, and `PALETTE RAM` accept aligned
-  word accesses only;
-  `CHAR_MAP RAM` and `FONT RAM` accept byte accesses only. Unsupported sizes are acknowledged
-  and dropped.
-- **CPU visibility:** the renderer owns the RAM read ports exclusively; CPU accesses to the RAM
-  windows are write-only and reads return zero.
-- **RAM write window:** RAM writes are accepted only while the renderer/scanout path is parked
-  and idle: video must be disabled (the disable has latched at a `vblank_start` boundary), no
-  line request may be in flight, and the render core, line buffer, and scanout scheduling state
-  must have drained. This prevents simultaneous read/write collisions in the dual-port GFX2D
-  RAMs. Writes attempted while video is enabled—or mid-frame before a disable has parked the
-  renderer—are acknowledged and dropped without modifying RAM contents. Software should disable
-  video, then write RAMs once the renderer has parked (for example after waiting for the
-  previously enabled frame to finish), then re-enable video.
-- **Palette write format:** writes ignore `wdata[31:24]`.
-- **Clock domains:** GFX2D uses three clock domains:
+Registers use banked decode: `offset[8:6]` selects the bank and `offset[4:2]`
+selects the register within each 64-byte bank. All register accesses are
+aligned 32-bit words only; unsupported sizes/alignments are acknowledged and
+dropped. Unimplemented registers and banks 4+ read zero and ignore writes.
+
+| Offset | Register | Variant | Access | Description |
+|--------|----------|---------|--------|-------------|
+| `0x0000` | `CONTROL` / `FRAME_START` | display / framebuffer | RW / WO | Display: bit 0 enables video output; bits [31:1] reserved; reset = 0. Framebuffer: write bit 0 = 1 while idle starts a one-shot frame; reads return 0 |
+| `0x0004` | `FRAME_INDEX` | both | RO | Display: increments per scanout `frame_start`. Framebuffer: completed frame count, increments when the final line write completes. Resets to 0 |
+| `0x0008` | `LAYER_ENABLE` | both | RW | Bits `[0]` background, `[1]` foreground, `[2]` UI; bits `[31:3]` read 0; reset = `3'b001` (background only) |
+| `0x000C` | `STATUS` | framebuffer (display reads 0) | RO | Bit 0 BUSY, bit 1 DONE, bit 2 ERROR |
+| `0x0010` | `BUS_MASTER_ADDR` / `FRAMEBUFFER_BASE` | display / framebuffer | RW | Display: non-zero value triggers a one-time 32-bit bus master read-modify-write (read, bitwise invert, write back in place); reads back the pending address and clears to 0 after completion. Framebuffer: 32-bit byte address of framebuffer origin; must be 4-byte aligned at trigger time |
+| `0x0014` | `FRAMEBUFFER_STRIDE` | framebuffer (display reads 0) | RW | 32-bit byte stride between rows; must be 4-byte aligned and >= `ACTIVE_WIDTH * 4` at trigger time |
+| `0x0018` | reserved | both | — | Reads 0, writes ignored |
+| `0x001C` | reserved | both | — | Reads 0, writes ignored |
+| `0x0040` | Layer 0 `SCROLL_X` | both | RW | Background horizontal scroll (bank 1, reg 0) |
+| `0x0044` | Layer 0 `SCROLL_Y` | both | RW | Background vertical scroll (bank 1, reg 1) |
+| `0x0080` | Layer 1 `SCROLL_X` | both | RW | Foreground horizontal scroll (bank 2, reg 0) |
+| `0x0084` | Layer 1 `SCROLL_Y` | both | RW | Foreground vertical scroll (bank 2, reg 1) |
+| `0x00C0` | Layer 2 `SCROLL_X` | both | RW | UI horizontal scroll (bank 3, reg 0) |
+| `0x00C4` | Layer 2 `SCROLL_Y` | both | RW | UI vertical scroll (bank 3, reg 1) |
+
+**RAM regions**
+
+| Offset | Region | Access | Description |
+|--------|--------|--------|-------------|
+| `0x1000-0x13FF` | Layer 0 `CHAR_MAP` RAM | WO byte | Background 8-bit tile IDs |
+| `0x1400-0x17FF` | Layer 1 `CHAR_MAP` RAM | WO byte | Foreground 8-bit tile IDs |
+| `0x1800-0x1BFF` | Layer 2 `CHAR_MAP` RAM | WO byte | UI 8-bit tile IDs |
+| `0x1C00-0x1FFF` | reserved `CHAR_MAP` window | — | Writes ignored |
+| `0x2000-0x23FF` | shared `PALETTE` RAM | WO word | 24-bit RGB entries in 32-bit words (`wdata[23:0]`, `wdata[31:24]` ignored; aliases within the `0x2000-0x2FFF` block) |
+| `0x4000-0x7FFF` | shared `FONT` RAM | WO byte | 8-bit per-pixel palette indices (16 KiB, broadcast to all three physical font copies) |
+
+- **Size:** 32 KiB window (`0x30000000 - 0x30007FFF`) in the default 32x32-tile configuration.
+- **Decode:** Regions are selected by `offset[15:12]`. Registers use
+  `offset[8:6]`/`offset[4:2]` bank/index slices. `CHAR_MAP` uses
+  `offset[11:10]` as the layer select (0/1/2, 3 reserved) and `offset[9:0]` as
+  the tile address. `PALETTE` aliases within its 4 KiB decode block and `FONT`
+  occupies the full 16 KiB block.
+- **Access sizes:** Registers and `PALETTE` accept aligned word accesses only;
+  `CHAR_MAP` and `FONT` accept byte accesses only. Unsupported sizes/alignments
+  are acknowledged and dropped. RAM windows are write-only; reads return zero.
+- **RAM write window (display variant):** RAM writes are accepted only while
+  the renderer/scanout path is parked and idle: video must be disabled (the
+  disable has latched at a `vblank_start` boundary), no line request may be in
+  flight, and the render core, line buffer, and scanout scheduling state must
+  have drained. This prevents simultaneous read/write collisions in the
+  dual-port GFX2D RAMs. Writes attempted while video is enabled—or mid-frame
+  before a disable has parked the renderer—are acknowledged and dropped without
+  modifying RAM contents. Software should disable video, then write RAMs once
+  the renderer has parked (for example after waiting for the previously enabled
+  frame to finish), then re-enable video.
+- **Write staging:** CPU RAM writes are registered inside `gfx2d_core` / the
+  font RAM copies before driving the BRAM write cones. A write commits on the
+  synchronous RAM edge after the staging register captures it (roughly two
+  clock edges from the CPU-visible request) and is visible to any subsequently
+  started frame. The core does not accept a new line request while a staged RAM
+  write is pending, so an accepted write commits before another line begins
+  reading the memories.
+- **Layer composition:** Each layer has independent char-map content and
+  independent `SCROLL_X`/`SCROLL_Y`, but shares the font and palette. Fixed
+  priority is UI > Foreground > Background. Foreground/UI palette index 0 is
+  transparent; background palette index 0 is opaque and outputs palette entry
+  0. Disabled layers are skipped; if all layers are disabled or transparent,
+  palette entry 0 is the defined fallback.
+- **Clock domains (display variant):** GFX2D uses three clock domains:
   - `sys_clk`: CPU/host bus side of `bus_cdc_bridge`.
-  - `render_clk`: the `bus_cdc_bridge` peripheral target domain. The MMIO-visible register
-    storage (`SCROLL_X`, `SCROLL_Y`, `CONTROL`, and the `FRAME_INDEX` shadow), response path,
-    `CHAR_MAP`/`FONT`/`PALETTE` RAMs (both ports), render-side line generator,
-    `tile_lookup_pipe`, and the write side (`wclk`) of `video_line_buffer` all run on
-    `render_clk`. CPU register accesses and responses therefore complete locally in
-    `render_clk`.
-  - `video_clk`: scanout/pixel clock. `video_sync`, scanout line scheduling, the read side
-    (`rclk`) of `video_line_buffer`, the scanout frame counter, and the registered
-    `video_rgb`/`video_de`/`video_hs`/`video_vs` output stage run on `video_clk`.
-  On the Analogue Pocket target, `render_clk` is the PLL-generated ~133 MHz clock (faster than
-  the 12.288 MHz `video_clk`); targets without GFX2D enabled tie `render_clk` low alongside
-  `video_clk`. The dual-clock `video_line_buffer` uses `wclk=render_clk` and
-  `rclk=video_clk`, and supports tied clocks for standalone tests.
-- **Line-buffered scanout:** Scanout owns frame boundaries and line scheduling. It requests
-  per-line `(slot, line_y)` work in order at line boundaries, starting with line 0 at
-  `vblank_start`; a render-side line generator drives `tile_lookup_pipe` for each line and
-  writes the resulting 24-bit RGB pixels into the requested slot of a two-line ping-pong
-  `video_line_buffer`. Scanout swaps to the completed front buffer and releases the consumed
-  slot at line boundaries while prefetching line-buffer reads during horizontal back porch so
-  pixels align with the existing `video_de`/`video_hs`/`video_vs` timing.
-- **Scroll snapshot:** `SCROLL_X`/`SCROLL_Y` are stored in `render_clk`. The line generator
-  snapshots them when the scanout-issued line 0 request is accepted at the `vblank_start`
-  boundary, so subsequent lines in the frame use the latched values and writes after the
-  boundary apply to the following frame. A write issued right at the boundary may land on
-  either side of the video-to-render request/CDC synchronization, so the frame immediately
-  following such a boundary write may observe the old or new scroll value; the following frame
-  observes the new value. RAM writes are accepted only in the parked/idle write window
-  described above, so an accepted RAM write is visible to any subsequently started frame.
-- **CONTROL enable CDC:** `CONTROL[0]` is stored in `render_clk` and synchronized into
-  `video_clk` through an `ff_sync` (`BUS_CDC_SYNC_STAGES` stages). Scanout latches the
-  synchronized enable at `vblank_start`. When disabled, scanout issues no line-render requests
-  and performs no line-buffer prefetch reads, so `gfx2d_core` and the line buffer stay idle;
-  the output stage still drives black RGB and DE/HS/VS timing is unchanged. As with scroll, a
-  write close to the vblank boundary may be observed on either the current or next frame
+  - `render_clk`: the `bus_cdc_bridge` peripheral target domain. The MMIO-visible
+    register storage (all layer scroll registers, `LAYER_ENABLE`, `CONTROL`, and
+    the `FRAME_INDEX` shadow), response path, per-layer `CHAR_MAP`, replicated
+    `FONT`, shared `PALETTE` RAMs (both ports), render-side line generator,
+    `tile_index_pipe` lanes and palette compositor, and the write side (`wclk`)
+    of `video_line_buffer` run on `render_clk`. CPU register accesses and
+    responses complete locally in `render_clk`.
+  - `video_clk`: scanout/pixel clock. `video_sync`, scanout line scheduling, the
+    read side (`rclk`) of `video_line_buffer`, the scanout frame counter, and
+    the registered `video_rgb`/`video_de`/`video_hs`/`video_vs` output stage run
+    on `video_clk`.
+  On the Analogue Pocket target, `render_clk` is the PLL-generated ~133 MHz
+  clock (faster than the 12.288 MHz `video_clk`); targets without GFX2D enabled
+  tie `render_clk` low alongside `video_clk`. The dual-clock `video_line_buffer`
+  uses `wclk=render_clk` and `rclk=video_clk`, and supports tied clocks for
+  standalone tests. On the iCE Pi Zero, the PLL-derived system/render/video
+  domain runs at 100 MHz (the 50 MHz board oscillator only feeds the PLL
+  reference and reset conditioning).
+- **Line-buffered scanout:** Scanout owns frame boundaries and line scheduling. It
+  requests per-line `(slot, line_y)` work in order at line boundaries, starting
+  with line 0 at `vblank_start`; a render-side line generator drives one
+  `tile_index_pipe` per layer for each line, composites the three 8-bit palette
+  indices, looks up the shared palette, and writes the resulting 24-bit RGB
+  pixels into the requested slot of a two-line ping-pong `video_line_buffer`.
+  Scanout swaps to the completed front buffer and releases the consumed slot at
+  line boundaries while prefetching line-buffer reads during horizontal back
+  porch so pixels align with the existing
+  `video_de`/`video_hs`/`video_vs` timing.
+- **Frame snapshot:** All per-layer `SCROLL_X`/`SCROLL_Y` values and
+  `LAYER_ENABLE` are stored in `render_clk`. The line generator snapshots them
+  when the scanout-issued line 0 request is accepted at the `vblank_start`
+  boundary, so subsequent lines in the frame use the latched values and writes
+  after the boundary apply to the following frame. A write issued right at the
+  boundary may land on either side of the video-to-render request/CDC
+  synchronization, so the frame immediately following such a boundary write may
+  observe the old or new configuration; the following frame observes the new
+  values. RAM writes are accepted only in the parked/idle write window described
+  above and commit before the core can accept a new line request, so an
+  accepted RAM write is visible to any subsequently started frame.
+- **CONTROL enable CDC:** `CONTROL[0]` is stored in `render_clk` and synchronized
+  into `video_clk` through an `ff_sync` (`BUS_CDC_SYNC_STAGES` stages). Scanout
+  latches the synchronized enable at `vblank_start`. When disabled, scanout
+  issues no line-render requests and performs no line-buffer prefetch reads, so
+  `gfx2d_core` and the line buffer stay idle; the output stage still drives
+  black RGB and DE/HS/VS timing is unchanged. As with scroll, a write close to
+  the vblank boundary may be observed on either the current or next frame
   depending on CDC synchronization phase.
-- **FRAME_INDEX snapshot:** The scanout-domain frame counter increments once per scanout
-  `frame_start` pulse and resets to 0. A continuous request/acknowledge `cdc_handshake`
-  snapshots the counter into a `render_clk` shadow register that services MMIO reads locally.
-  The observable `FRAME_INDEX` value can therefore lag the scanout frame boundary by a few
-  CDC/handshake cycles (an MMIO read immediately after `frame_start` may still return the
-  previous index), then converges to the latest count; the handshake never loses an update for
-  arbitrary clock ratios.
-- **Video outputs and underrun:** `video_rgb`, `video_de`, `video_hs`, and `video_vs` are
-  emitted from a common `video_clk` registered output stage. `CONTROL[0]` gates `video_rgb`
-  black at the scanout output stage and disables scanout line rendering/prefetch while
-  sync/de timing stays unchanged. If a requested scan line is not ready when scanout needs it
-  (for example when `render_clk` is too slow or stopped), that line is output black (underrun)
+- **FRAME_INDEX snapshot:** The scanout-domain frame counter increments once per
+  scanout `frame_start` pulse and resets to 0. A continuous
+  request/acknowledge `cdc_handshake` snapshots the counter into a `render_clk`
+  shadow register that services MMIO reads locally. The observable
+  `FRAME_INDEX` value can therefore lag the scanout frame boundary by a few
+  CDC/handshake cycles (an MMIO read immediately after `frame_start` may still
+  return the previous index), then converges to the latest count; the handshake
+  never loses an update for arbitrary clock ratios.
+- **Video outputs and underrun:** `video_rgb`, `video_de`, `video_hs`, and
+  `video_vs` are emitted from a common `video_clk` registered output stage.
+  `CONTROL[0]` gates `video_rgb` black at the scanout output stage and disables
+  scanout line rendering/prefetch while sync/de timing stays unchanged. If a
+  requested scan line is not ready when scanout needs it (for example when
+  `render_clk` is too slow or stopped), that line is output black (underrun)
   without changing DE/HS/VS timing. `video_skip` is tied low.
-- **Reset:** `sys_clk`, `render_clk`, and `video_clk` domains each use synchronous active-high
-  reset sampled from the common `rst` input through their own synchronizers. `video_line_buffer`
-  receives separate per-domain resets (`wr_rst` on `render_clk`, `rd_rst` on `video_clk`) so
-  slot ownership toggles clear safely in both domains; `rst` must be asserted long enough to
-  be observed by both clocks (a stopped clock domain remains in reset until its clock runs).
-- **Bus master proof of concept:** `BUS_MASTER_ADDR` is stored in the `render_clk` MMIO
-  domain and is always writable/readable independently of the bus master state. A
-  non-zero value is transferred to the `sys_clk` bus master engine through a CDC handshake;
-  the engine performs one word read of that address, bitwise-inverts the returned value,
-  and writes the complemented word back to the same address on the RTL registered bus. It
-  then reports completion back to `render_clk` and clears the register to 0. A CPU write
-  issued while a master operation is in flight is still accepted; the newer non-zero
-  address is preserved and triggers a subsequent read-modify-write after the current one
+- **Reset:** `sys_clk`, `render_clk`, and `video_clk` domains each use
+  synchronous active-high reset sampled from the common `rst` input through
+  their own synchronizers. `video_line_buffer` receives separate per-domain
+  resets (`wr_rst` on `render_clk`, `rd_rst` on `video_clk`) so slot ownership
+  toggles clear safely in both domains; `rst` must be asserted long enough to be
+  observed by both clocks (a stopped clock domain remains in reset until its
+  clock runs).
+- **Bus master proof of concept:** `BUS_MASTER_ADDR` is stored in the
+  `render_clk` MMIO domain and is always writable/readable independently of the
+  bus master state. A non-zero value is transferred to the `sys_clk` bus master
+  engine through a CDC handshake; the engine performs one word read of that
+  address, bitwise-inverts the returned value, and writes the complemented word
+  back to the same address on the RTL registered bus. It then reports completion
+  back to `render_clk` and clears the register to 0. A CPU write issued while a
+  master operation is in flight is still accepted; the newer non-zero address
+  is preserved and triggers a subsequent read-modify-write after the current one
   completes.
-- **Constants:** `GFX2D_BASE`, `GFX2D_SIZE`, `GFX2D_SCROLL_X_OFFSET`, `GFX2D_SCROLL_Y_OFFSET`,
-  `GFX2D_CONTROL_OFFSET`, `GFX2D_CONTROL_ENABLE`, `gfx2d_control_addr()`,
-  `GFX2D_FRAME_INDEX_OFFSET`, `gfx2d_frame_index_addr()`, `GFX2D_BUS_MASTER_ADDR_OFFSET`,
-  `gfx2d_bus_master_addr()`, `GFX2D_CHAR_MAP_OFFSET`, `GFX2D_CHAR_MAP_SIZE`,
-  `GFX2D_FONT_OFFSET`, `GFX2D_FONT_SIZE`, `GFX2D_PALETTE_OFFSET`, `GFX2D_PALETTE_SIZE`
+- **Constants:** `GFX2D_BASE`, `GFX2D_SIZE`, `GFX2D_CONTROL_OFFSET`,
+  `GFX2D_CONTROL_ENABLE`, `gfx2d_control_addr()`, `GFX2D_FRAME_INDEX_OFFSET`,
+  `gfx2d_frame_index_addr()`, `GFX2D_LAYER_ENABLE_OFFSET`,
+  `gfx2d_layer_enable_addr()`, `GFX2D_LAYER_ENABLE_BACKGROUND`,
+  `GFX2D_LAYER_ENABLE_FOREGROUND`, `GFX2D_LAYER_ENABLE_UI`,
+  `GFX2D_LAYER_ENABLE_RESET`, `GFX2D_LAYER0_SCROLL_X_OFFSET`,
+  `GFX2D_LAYER0_SCROLL_Y_OFFSET`, `GFX2D_LAYER1_SCROLL_X_OFFSET`,
+  `GFX2D_LAYER1_SCROLL_Y_OFFSET`, `GFX2D_LAYER2_SCROLL_X_OFFSET`,
+  `GFX2D_LAYER2_SCROLL_Y_OFFSET`, `gfx2d_scroll_x_offset()`,
+  `gfx2d_scroll_y_offset()`, `gfx2d_scroll_x_addr()`, `gfx2d_scroll_y_addr()`,
+  `GFX2D_BUS_MASTER_ADDR_OFFSET`, `gfx2d_bus_master_addr()`,
+  `GFX2D_CHAR_MAP_OFFSET`, `GFX2D_CHAR_MAP_SIZE`,
+  `GFX2D_CHAR_MAP_LAYER_STRIDE`, `gfx2d_char_map_layer_offset()`,
+  `gfx2d_char_map_layer_addr()`, `GFX2D_FONT_OFFSET`, `GFX2D_FONT_SIZE`,
+  `GFX2D_PALETTE_OFFSET`, `GFX2D_PALETTE_SIZE`
 
 #### GFX2D Framebuffer Variant (0x30000000, iCE Pi Zero)
 
@@ -226,59 +296,59 @@ display wrapper (selected at elaboration time through `GFX2D_FRAMEBUFFER_VARIANT
 there is no runtime mode switching). It reuses `gfx2d_core` and the two-slot
 `video_line_buffer` ping-pong ownership protocol, but has no video timing or
 video outputs. Instead, a one-shot whole-frame renderer writes the active frame
-into SDRAM through the existing GFX2D bus-master port.
+into SDRAM through the existing GFX2D bus-master port. It uses the same global
+register layout, layer register banks, and per-layer `CHAR_MAP` windows as the
+display variant; see the register and RAM tables above.
 
-| Offset | Register/Region | Access | Description |
-|--------|-----------------|--------|-------------|
-| 0x0000 | SCROLL_X | RW | Horizontal scroll value, word access only |
-| 0x0004 | SCROLL_Y | RW | Vertical scroll value, word access only |
-| 0x0008 | FRAME_START | WO | Write bit 0 = 1 while idle starts a one-shot frame; reads return 0 |
-| 0x000C | FRAME_INDEX | RO | Completed frame count; resets to 0 and increments when the final line write completes |
-| 0x0010 | FRAMEBUFFER_BASE | RW | 32-bit byte address of framebuffer origin; must be 4-byte aligned at trigger time |
-| 0x0014 | FRAMEBUFFER_STRIDE | RW | 32-bit byte stride between rows; must be 4-byte aligned and >= `ACTIVE_WIDTH * 4` at trigger time |
-| 0x0018 | STATUS | RO | Bit 0 BUSY, bit 1 DONE (last frame completed), bit 2 ERROR (sticky until next valid start) |
-| 0x1000-0x13FF | CHAR_MAP RAM | WO | 8-bit tile IDs, byte access only (aliases in the 0x1000-0x1FFF block) |
-| 0x2000-0x23FF | PALETTE RAM | WO | 24-bit RGB entries in 32-bit words, word access only (aliases in the 0x2000-0x2FFF block) |
-| 0x4000-0x7FFF | FONT RAM | WO | 8-bit per-pixel palette indices, byte access only |
-
-- **Access sizes:** Register accesses (`SCROLL_X/Y`, `FRAME_START`, `FRAME_INDEX`,
-  `FRAMEBUFFER_BASE/STRIDE`, `STATUS`) and `PALETTE RAM` accept aligned word accesses only;
-  `CHAR_MAP RAM` and `FONT RAM` accept byte accesses only. Unsupported sizes/alignments are
-  acknowledged and dropped. RAM windows are write-only and reads return zero; palette writes
+- **Access sizes:** Registers (`FRAME_START`, `FRAME_INDEX`, `LAYER_ENABLE`,
+  `STATUS`, `FRAMEBUFFER_BASE/STRIDE`, and all per-layer scroll registers) and
+  `PALETTE RAM` accept aligned word accesses only; `CHAR_MAP RAM` and `FONT RAM`
+  accept byte accesses only. Unsupported sizes/alignments are acknowledged and
+  dropped. RAM windows are write-only and reads return zero; palette writes
   ignore `wdata[31:24]`.
-- **RAM write window:** `CHAR_MAP`, `FONT`, and `PALETTE` writes are accepted only while
-  `STATUS.BUSY` is 0 (no frame in progress and the line/writer path is drained). Writes
-  attempted while BUSY are acknowledged and dropped without modifying RAM contents or setting
-  `ERROR`. This prevents simultaneous read/write collisions in the dual-purpose GFX2D RAMs;
-  software must wait for BUSY to clear before updating RAM contents for the next frame.
-- **Trigger and status semantics:** A valid `FRAME_START` write (bit 0 = 1) while not BUSY
-  latches `SCROLL_X`, `SCROLL_Y`, `FRAMEBUFFER_BASE`, and `FRAMEBUFFER_STRIDE`, clears
-  `DONE`/`ERROR`, sets `BUSY`, and starts rendering one frame. Writes to `FRAME_START` while
-  BUSY are ignored, as are writes with bit 0 = 0. If the latched configuration has an
-  unaligned base/stride or `stride < ACTIVE_WIDTH * 4`, the trigger does not start a frame;
-  `BUSY` stays low and sticky `ERROR` is set. Writes to base/stride/scroll registers while
-  BUSY update the registers for the next frame without changing the in-flight frame snapshot.
-- **Frame writer:** The sys-clk scheduler requests lines `0..ACTIVE_HEIGHT-1` in order through
-  the line buffer's request interface, alternating the two slots. As each line commits, the
-  sys-clk writer drains pixels from the line buffer, converts each 24-bit RGB pixel to
-  32-bit XRGB8888 `{8'h00, rgb[23:0]}`, and writes it as an aligned 32-bit word to
-  `base + line_y * stride + x * 4` (row-major byte addressing), then releases the slot.
-  The scheduler requests upcoming lines as slots permit so rendering and SDRAM writes
-  overlap; backpressure on `master_mem_a_ready`/response stalls the writer and the renderer
-  waits on `slot_writable` between lines. `DONE` is set and `FRAME_INDEX` increments after
-  the final pixel of the final line is written and completion crosses back to the MMIO domain.
-  Internal writer/line-buffer error signals (`wr_overflow`/`rd_underrun`) also set `ERROR`.
-- **Clocks/reset:** MMIO register storage, responses, `gfx2d_core`, and the line-buffer write
-  side run on `render_clk`; the line scheduler, line-buffer read side, config/completion CDC,
-  and bus-master writer run on `sys_clk`. The domains may be tied or asynchronous with safe
-  CDC. Each domain uses its own synchronous active-high reset synchronized from the common
-  `rst` input. On the iCE Pi Zero, both domains run from the 50 MHz board clock.
-- **Constants:** `GFX2D_FRAMEBUFFER_START_OFFSET`, `GFX2D_FRAMEBUFFER_BASE_OFFSET`,
-  `GFX2D_FRAMEBUFFER_STRIDE_OFFSET`, `GFX2D_FRAMEBUFFER_STATUS_OFFSET`,
-  `GFX2D_FRAMEBUFFER_START_TRIGGER`, `GFX2D_FRAMEBUFFER_STATUS_BUSY`,
-  `GFX2D_FRAMEBUFFER_STATUS_DONE`, `GFX2D_FRAMEBUFFER_STATUS_ERROR`,
-  `gfx2d_framebuffer_start_addr()`, `gfx2d_framebuffer_base_addr()`,
-  `gfx2d_framebuffer_stride_addr()`, `gfx2d_framebuffer_status_addr()`
+- **RAM write window:** `CHAR_MAP`, `FONT`, and `PALETTE` writes are accepted
+  only while `STATUS.BUSY` is 0 (no frame in progress and the line/writer path
+  is drained). Writes attempted while BUSY are acknowledged and dropped without
+  modifying RAM contents or setting `ERROR`. This prevents simultaneous
+  read/write collisions in the dual-purpose GFX2D RAMs; software must wait for
+  BUSY to clear before updating RAM contents for the next frame.
+- **Trigger and status semantics:** A valid `FRAME_START` write (bit 0 = 1)
+  while not BUSY latches all per-layer `SCROLL_X`/`SCROLL_Y` values,
+  `LAYER_ENABLE`, `FRAMEBUFFER_BASE`, and `FRAMEBUFFER_STRIDE`, clears
+  `DONE`/`ERROR`, sets `BUSY`, and starts rendering one frame. Writes to
+  `FRAME_START` while BUSY are ignored, as are writes with bit 0 = 0. If the
+  latched configuration has an unaligned base/stride or
+  `stride < ACTIVE_WIDTH * 4`, the trigger does not start a frame; `BUSY` stays
+  low and sticky `ERROR` is set. Writes to base/stride/scroll/`LAYER_ENABLE`
+  registers while BUSY update the registers for the next frame without changing
+  the in-flight frame snapshot.
+- **Frame writer:** The sys-clk scheduler requests lines `0..ACTIVE_HEIGHT-1` in
+  order through the line buffer's request interface, alternating the two slots.
+  As each line commits, the sys-clk writer drains pixels from the line buffer,
+  converts each 24-bit RGB pixel to 32-bit XRGB8888 `{8'h00, rgb[23:0]}`, and
+  writes it as an aligned 32-bit word to `base + line_y * stride + x * 4`
+  (row-major byte addressing), then releases the slot. The scheduler requests
+  upcoming lines as slots permit so rendering and SDRAM writes overlap;
+  backpressure on `master_mem_a_ready`/response stalls the writer and the
+  renderer waits on `slot_writable` between lines. `DONE` is set and
+  `FRAME_INDEX` increments after the final pixel of the final line is written
+  and completion crosses back to the MMIO domain. Internal writer/line-buffer
+  error signals (`wr_overflow`/`rd_underrun`) also set `ERROR`.
+- **Clocks/reset:** MMIO register storage, responses, `gfx2d_core`, and the
+  line-buffer write side run on `render_clk`; the line scheduler, line-buffer
+  read side, config/completion CDC, and bus-master writer run on `sys_clk`. The
+  domains may be tied or asynchronous with safe CDC. Each domain uses its own
+  synchronous active-high reset synchronized from the common `rst` input. On
+  the iCE Pi Zero, both domains run from the PLL-derived 100 MHz `sys_clk`
+  domain.
+- **Constants:** `GFX2D_FRAMEBUFFER_START_OFFSET`,
+  `GFX2D_FRAMEBUFFER_BASE_OFFSET`, `GFX2D_FRAMEBUFFER_STRIDE_OFFSET`,
+  `GFX2D_FRAMEBUFFER_STATUS_OFFSET`, `GFX2D_FRAMEBUFFER_START_TRIGGER`,
+  `GFX2D_FRAMEBUFFER_STATUS_BUSY`, `GFX2D_FRAMEBUFFER_STATUS_DONE`,
+  `GFX2D_FRAMEBUFFER_STATUS_ERROR`, `gfx2d_framebuffer_start_addr()`,
+  `gfx2d_framebuffer_base_addr()`, `gfx2d_framebuffer_stride_addr()`,
+  `gfx2d_framebuffer_status_addr()`, plus the shared layer/scroll/char-map
+  constants listed above.
 
 ### Gamepad Peripheral (0x50000000)
 

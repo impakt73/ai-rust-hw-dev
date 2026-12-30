@@ -1,11 +1,11 @@
 `default_nettype none
-// Tile Lookup Pipeline
+// Tile Index Lookup Pipeline
 //
-// Free-flowing pipelined pixel lookup that maps a screen coordinate and scroll
-// configuration through a character map, font bitmap, and palette:
+// Free-flowing pipelined lookup that maps a screen coordinate and scroll
+// configuration through a character map and font bitmap to an 8-bit palette
+// index:
 //
-//   request -> tilemap/scroll mapping -> char_mem -> font_mem -> palette_mem
-//           -> response RGB
+//   request -> tilemap/scroll mapping -> char_mem -> font_mem -> palette index
 //
 // The pipeline has no backpressure: one request may be presented every clock
 // cycle, and each asserted req_valid produces exactly one response with
@@ -14,14 +14,13 @@
 // implicit cycle count.
 //
 // A packed req_sideband bus of SIDEBAND_WIDTH bits is carried through the same
-// latency as the response, shifting every cycle regardless of req_valid. This
-// allows callers to align timing/control signals without knowing the pipeline
-// depth. The sideband pipeline resets to zero because callers may use it for
-// free-running control (such as video sync) outside active response cycles.
+// latency as the response, shifting every cycle regardless of req_valid. The
+// sideband pipeline resets to zero because callers may use it for free-running
+// control outside active response cycles.
 //
 // Backing memories use the existing fixed-latency synchronous RAM convention,
 // parameterized by MEM_READ_LATENCY (two cycles for sync_dpram/sync_sprom).
-module tile_lookup_pipe #(
+module tile_index_pipe #(
     parameter int unsigned ACTIVE_WIDTH = 640,
     parameter int unsigned ACTIVE_HEIGHT = 480,
     parameter int unsigned TILE_WIDTH = 8,
@@ -29,6 +28,7 @@ module tile_lookup_pipe #(
     parameter int unsigned TILE_COLUMNS = 128,
     parameter int unsigned TILE_ROWS = 64,
     parameter int unsigned MEM_READ_LATENCY = 2,
+    parameter int unsigned FONT_READ_LATENCY = MEM_READ_LATENCY,
     parameter int unsigned SIDEBAND_WIDTH = 1
 ) (
     input wire logic clk,
@@ -54,13 +54,9 @@ module tile_lookup_pipe #(
         (((TILE_WIDTH <= 1) ? 1 : $clog2(TILE_WIDTH)))))-1:0] font_mem_addr,
     input wire logic [7:0] font_mem_rdata,
 
-    // Fixed-latency palette read port
-    output logic [7:0] palette_mem_addr,
-    input wire logic [23:0] palette_mem_rdata,
-
-    // Pixel lookup response
+    // Palette index lookup response
     output logic resp_valid,
-    output logic [23:0] resp_rgb,
+    output logic [7:0] resp_index,
     output logic [SIDEBAND_WIDTH-1:0] resp_sideband
 );
 
@@ -78,8 +74,9 @@ module tile_lookup_pipe #(
     localparam int unsigned TILE_ROW_WIDTH = (TILE_ROWS <= 1) ? 1 : $clog2(TILE_ROWS);
     localparam int unsigned CHARMAP_DEPTH = TILE_COLUMNS * TILE_ROWS;
     localparam int unsigned CHARMAP_ADDR_WIDTH = (CHARMAP_DEPTH <= 1) ? 1 : $clog2(CHARMAP_DEPTH);
-    // Two pre-memory register stages plus three fixed-latency memory lookups.
-    localparam int unsigned LOOKUP_LATENCY = 2 + (3 * MEM_READ_LATENCY);
+    // Two pre-memory register stages plus char-map and font memory lookups.
+    localparam int unsigned LOOKUP_LATENCY =
+        2 + MEM_READ_LATENCY + FONT_READ_LATENCY;
 
     // Stage 0: accepted request scroll coordinates
     logic                         s0_valid;
@@ -106,8 +103,7 @@ module tile_lookup_pipe #(
     logic [MEM_READ_LATENCY-1:0] char_valid_delay;
     logic [CHAR_GLYPH_DELAY_WIDTH-1:0] char_glyph_delay;
     logic [CHAR_GLYPH_DELAY_WIDTH-1:0] char_glyph_delay_next;
-    logic [MEM_READ_LATENCY-1:0] font_valid_delay;
-    logic [MEM_READ_LATENCY-1:0] palette_valid_delay;
+    logic [FONT_READ_LATENCY-1:0] font_valid_delay;
     logic char_rvalid;
     logic font_rvalid;
     logic [FONT_GLYPH_OFFSET_WIDTH-1:0] char_glyph_aligned;
@@ -117,28 +113,31 @@ module tile_lookup_pipe #(
 `ifndef SYNTHESIS
     initial begin
         if (ACTIVE_WIDTH == 0) begin
-            $fatal(1, "tile_lookup_pipe: ACTIVE_WIDTH must be > 0");
+            $fatal(1, "tile_index_pipe: ACTIVE_WIDTH must be > 0");
         end
         if (ACTIVE_HEIGHT == 0) begin
-            $fatal(1, "tile_lookup_pipe: ACTIVE_HEIGHT must be > 0");
+            $fatal(1, "tile_index_pipe: ACTIVE_HEIGHT must be > 0");
         end
         if (TILE_WIDTH != 8) begin
-            $fatal(1, "tile_lookup_pipe: TILE_WIDTH must be 8");
+            $fatal(1, "tile_index_pipe: TILE_WIDTH must be 8");
         end
         if (TILE_HEIGHT != 8) begin
-            $fatal(1, "tile_lookup_pipe: TILE_HEIGHT must be 8");
+            $fatal(1, "tile_index_pipe: TILE_HEIGHT must be 8");
         end
         if ((TILE_COLUMNS == 0) || ((TILE_COLUMNS & (TILE_COLUMNS - 1)) != 0)) begin
-            $fatal(1, "tile_lookup_pipe: TILE_COLUMNS must be a non-zero power of two");
+            $fatal(1, "tile_index_pipe: TILE_COLUMNS must be a non-zero power of two");
         end
         if ((TILE_ROWS == 0) || ((TILE_ROWS & (TILE_ROWS - 1)) != 0)) begin
-            $fatal(1, "tile_lookup_pipe: TILE_ROWS must be a non-zero power of two");
+            $fatal(1, "tile_index_pipe: TILE_ROWS must be a non-zero power of two");
         end
         if (MEM_READ_LATENCY == 0) begin
-            $fatal(1, "tile_lookup_pipe: MEM_READ_LATENCY must be >= 1");
+            $fatal(1, "tile_index_pipe: MEM_READ_LATENCY must be >= 1");
+        end
+        if (FONT_READ_LATENCY == 0) begin
+            $fatal(1, "tile_index_pipe: FONT_READ_LATENCY must be >= 1");
         end
         if (SIDEBAND_WIDTH == 0) begin
-            $fatal(1, "tile_lookup_pipe: SIDEBAND_WIDTH must be >= 1");
+            $fatal(1, "tile_index_pipe: SIDEBAND_WIDTH must be >= 1");
         end
     end
 `endif
@@ -176,7 +175,6 @@ module tile_lookup_pipe #(
             s1_valid <= 1'b0;
             char_valid_delay <= '0;
             font_valid_delay <= '0;
-            palette_valid_delay <= '0;
             // Sideband may carry free-running control signals, so clear it on
             // reset instead of relying on resp_valid qualification.
             sideband_delay <= '0;
@@ -196,13 +194,8 @@ module tile_lookup_pipe #(
             end
 
             font_valid_delay[0] <= char_rvalid;
-            for (int i = 1; i < MEM_READ_LATENCY; i++) begin
+            for (int i = 1; i < FONT_READ_LATENCY; i++) begin
                 font_valid_delay[i] <= font_valid_delay[i-1];
-            end
-
-            palette_valid_delay[0] <= font_rvalid;
-            for (int i = 1; i < MEM_READ_LATENCY; i++) begin
-                palette_valid_delay[i] <= palette_valid_delay[i-1];
             end
 
             sideband_delay <= {
@@ -219,12 +212,10 @@ module tile_lookup_pipe #(
         char_glyph_delay[CHAR_GLYPH_DELAY_WIDTH-1:CHAR_GLYPH_DELAY_WIDTH-FONT_GLYPH_OFFSET_WIDTH];
 
     assign font_mem_addr = {char_mem_rdata, char_glyph_aligned};
-    assign font_rvalid = font_valid_delay[MEM_READ_LATENCY-1];
+    assign font_rvalid = font_valid_delay[FONT_READ_LATENCY-1];
 
-    assign palette_mem_addr = font_mem_rdata;
-
-    assign resp_valid = palette_valid_delay[MEM_READ_LATENCY-1];
-    assign resp_rgb = palette_mem_rdata;
+    assign resp_valid = font_rvalid;
+    assign resp_index = font_mem_rdata;
     assign resp_sideband =
         sideband_delay[(LOOKUP_LATENCY * SIDEBAND_WIDTH)-1:((LOOKUP_LATENCY - 1) * SIDEBAND_WIDTH)];
 

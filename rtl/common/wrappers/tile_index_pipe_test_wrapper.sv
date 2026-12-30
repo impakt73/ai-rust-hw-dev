@@ -1,6 +1,6 @@
 `default_nettype none
 
-module tile_lookup_pipe_test_rom #(
+module tile_index_pipe_test_rom #(
     parameter int unsigned DATA_WIDTH = 8,
     parameter int unsigned ADDR_WIDTH = 2,
     parameter int unsigned READ_LATENCY = 2,
@@ -36,7 +36,7 @@ module tile_lookup_pipe_test_rom #(
 
 endmodule
 
-module tile_lookup_pipe_test_wrapper_impl #(
+module tile_index_pipe_test_wrapper_impl #(
     parameter int unsigned MEM_READ_LATENCY = 2
 ) (
     input  wire logic        clk,
@@ -48,7 +48,7 @@ module tile_lookup_pipe_test_wrapper_impl #(
     input  wire logic [3:0]  req_scroll_y,
     input  wire logic [2:0]  req_sideband,
     output logic             resp_valid,
-    output logic [23:0]      resp_rgb,
+    output logic [7:0]       resp_index,
     output logic [2:0]       resp_sideband
 );
 
@@ -59,14 +59,12 @@ module tile_lookup_pipe_test_wrapper_impl #(
     logic [7:0] char_mem_rdata;
     logic [FONT_ADDR_WIDTH-1:0] font_mem_addr;
     logic [7:0] font_mem_rdata;
-    logic [7:0] palette_mem_addr;
-    logic [23:0] palette_mem_rdata;
 
-    tile_lookup_pipe_test_rom #(
+    tile_index_pipe_test_rom #(
         .DATA_WIDTH(8),
         .ADDR_WIDTH(CHARMAP_ADDR_WIDTH),
         .READ_LATENCY(MEM_READ_LATENCY),
-        .INIT_FILE("../rtl/common/wrappers/tile_lookup_pipe_char_map_init.hex")
+        .INIT_FILE("../rtl/common/wrappers/tile_index_pipe_char_map_init.hex")
     ) u_char_map_rom (
         .clk(clk),
         .rst(rst),
@@ -74,11 +72,11 @@ module tile_lookup_pipe_test_wrapper_impl #(
         .rdata(char_mem_rdata)
     );
 
-    tile_lookup_pipe_test_rom #(
+    tile_index_pipe_test_rom #(
         .DATA_WIDTH(8),
         .ADDR_WIDTH(FONT_ADDR_WIDTH),
         .READ_LATENCY(MEM_READ_LATENCY),
-        .INIT_FILE("../rtl/common/wrappers/tile_lookup_pipe_font_init.hex")
+        .INIT_FILE("../rtl/common/wrappers/tile_index_pipe_font_init.hex")
     ) u_font_rom (
         .clk(clk),
         .rst(rst),
@@ -86,19 +84,7 @@ module tile_lookup_pipe_test_wrapper_impl #(
         .rdata(font_mem_rdata)
     );
 
-    tile_lookup_pipe_test_rom #(
-        .DATA_WIDTH(24),
-        .ADDR_WIDTH(8),
-        .READ_LATENCY(MEM_READ_LATENCY),
-        .INIT_FILE("../rtl/common/wrappers/tile_lookup_pipe_palette_init.hex")
-    ) u_palette_rom (
-        .clk(clk),
-        .rst(rst),
-        .addr(palette_mem_addr),
-        .rdata(palette_mem_rdata)
-    );
-
-    tile_lookup_pipe #(
+    tile_index_pipe #(
         .ACTIVE_WIDTH(16),
         .ACTIVE_HEIGHT(16),
         .TILE_WIDTH(8),
@@ -107,7 +93,7 @@ module tile_lookup_pipe_test_wrapper_impl #(
         .TILE_ROWS(2),
         .MEM_READ_LATENCY(MEM_READ_LATENCY),
         .SIDEBAND_WIDTH(3)
-    ) u_tile_lookup_pipe (
+    ) u_tile_index_pipe (
         .clk(clk),
         .rst(rst),
         .req_valid(req_valid),
@@ -120,16 +106,14 @@ module tile_lookup_pipe_test_wrapper_impl #(
         .char_mem_rdata(char_mem_rdata),
         .font_mem_addr(font_mem_addr),
         .font_mem_rdata(font_mem_rdata),
-        .palette_mem_addr(palette_mem_addr),
-        .palette_mem_rdata(palette_mem_rdata),
         .resp_valid(resp_valid),
-        .resp_rgb(resp_rgb),
+        .resp_index(resp_index),
         .resp_sideband(resp_sideband)
     );
 
 endmodule
 
-module tile_lookup_pipe_test_wrapper (
+module tile_index_pipe_test_wrapper (
     input  wire logic        clk,
     input  wire logic        rst,
     input  wire logic        req_valid,
@@ -139,11 +123,11 @@ module tile_lookup_pipe_test_wrapper (
     input  wire logic [3:0]  req_scroll_y,
     input  wire logic [2:0]  req_sideband,
     output logic             resp_valid,
-    output logic [23:0]      resp_rgb,
+    output logic [7:0]       resp_index,
     output logic [2:0]       resp_sideband
 );
 
-    tile_lookup_pipe_test_wrapper_impl #(
+    tile_index_pipe_test_wrapper_impl #(
         .MEM_READ_LATENCY(2)
     ) u_impl (
         .clk(clk),
@@ -155,13 +139,13 @@ module tile_lookup_pipe_test_wrapper (
         .req_scroll_y(req_scroll_y),
         .req_sideband(req_sideband),
         .resp_valid(resp_valid),
-        .resp_rgb(resp_rgb),
+        .resp_index(resp_index),
         .resp_sideband(resp_sideband)
     );
 
 endmodule
 
-module tile_lookup_pipe_mem_latency1_test_wrapper (
+module tile_index_pipe_mem_latency1_test_wrapper (
     input  wire logic        clk,
     input  wire logic        rst,
     input  wire logic        req_valid,
@@ -171,11 +155,11 @@ module tile_lookup_pipe_mem_latency1_test_wrapper (
     input  wire logic [3:0]  req_scroll_y,
     input  wire logic [2:0]  req_sideband,
     output logic             resp_valid,
-    output logic [23:0]      resp_rgb,
+    output logic [7:0]       resp_index,
     output logic [2:0]       resp_sideband
 );
 
-    tile_lookup_pipe_test_wrapper_impl #(
+    tile_index_pipe_test_wrapper_impl #(
         .MEM_READ_LATENCY(1)
     ) u_impl (
         .clk(clk),
@@ -187,13 +171,13 @@ module tile_lookup_pipe_mem_latency1_test_wrapper (
         .req_scroll_y(req_scroll_y),
         .req_sideband(req_sideband),
         .resp_valid(resp_valid),
-        .resp_rgb(resp_rgb),
+        .resp_index(resp_index),
         .resp_sideband(resp_sideband)
     );
 
 endmodule
 
-module tile_lookup_pipe_mem_latency3_test_wrapper (
+module tile_index_pipe_mem_latency3_test_wrapper (
     input  wire logic        clk,
     input  wire logic        rst,
     input  wire logic        req_valid,
@@ -203,11 +187,11 @@ module tile_lookup_pipe_mem_latency3_test_wrapper (
     input  wire logic [3:0]  req_scroll_y,
     input  wire logic [2:0]  req_sideband,
     output logic             resp_valid,
-    output logic [23:0]      resp_rgb,
+    output logic [7:0]       resp_index,
     output logic [2:0]       resp_sideband
 );
 
-    tile_lookup_pipe_test_wrapper_impl #(
+    tile_index_pipe_test_wrapper_impl #(
         .MEM_READ_LATENCY(3)
     ) u_impl (
         .clk(clk),
@@ -219,7 +203,7 @@ module tile_lookup_pipe_mem_latency3_test_wrapper (
         .req_scroll_y(req_scroll_y),
         .req_sideband(req_sideband),
         .resp_valid(resp_valid),
-        .resp_rgb(resp_rgb),
+        .resp_index(resp_index),
         .resp_sideband(resp_sideband)
     );
 

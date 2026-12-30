@@ -5,13 +5,17 @@ use riscv_core::{
     create_gfx2d_framebuffer_peripheral_runtime, Gfx2dFramebufferPeripheralTestWrapper,
 };
 use riscv_shared::bus::{
-    gfx2d_frame_index_addr, gfx2d_framebuffer_base_addr, gfx2d_framebuffer_start_addr,
-    gfx2d_framebuffer_status_addr, gfx2d_framebuffer_stride_addr, GFX2D_FRAMEBUFFER_START_TRIGGER,
-    GFX2D_FRAMEBUFFER_STATUS_BUSY, GFX2D_FRAMEBUFFER_STATUS_DONE, GFX2D_FRAMEBUFFER_STATUS_ERROR,
+    gfx2d_char_map_layer_addr, gfx2d_frame_index_addr, gfx2d_framebuffer_base_addr,
+    gfx2d_framebuffer_start_addr, gfx2d_framebuffer_status_addr, gfx2d_framebuffer_stride_addr,
+    gfx2d_layer_enable_addr, gfx2d_scroll_x_addr, gfx2d_scroll_y_addr, GFX2D_BASE,
+    GFX2D_FRAMEBUFFER_START_TRIGGER, GFX2D_FRAMEBUFFER_STATUS_BUSY, GFX2D_FRAMEBUFFER_STATUS_DONE,
+    GFX2D_FRAMEBUFFER_STATUS_ERROR, GFX2D_LAYER_ENABLE_BACKGROUND, GFX2D_LAYER_ENABLE_FOREGROUND,
+    GFX2D_LAYER_ENABLE_RESET, GFX2D_LAYER_ENABLE_UI,
 };
 
-const GFX2D_SCROLL_X_ADDR: u32 = 0x3000_0000;
-const GFX2D_SCROLL_Y_ADDR: u32 = 0x3000_0004;
+const GFX2D_SCROLL_X_ADDR: u32 = gfx2d_scroll_x_addr(0);
+const GFX2D_SCROLL_Y_ADDR: u32 = gfx2d_scroll_y_addr(0);
+const GFX2D_LAYER_ENABLE_ADDR: u32 = gfx2d_layer_enable_addr();
 const GFX2D_FRAME_START_ADDR: u32 = gfx2d_framebuffer_start_addr();
 const GFX2D_FRAME_INDEX_ADDR: u32 = gfx2d_frame_index_addr();
 const GFX2D_FB_BASE_ADDR: u32 = gfx2d_framebuffer_base_addr();
@@ -593,6 +597,95 @@ impl<'a> Harness<'a> {
             self.memory.protocol_errors
         );
     }
+
+    fn write_layer_char_map(&mut self, layer: u32, glyph: u8) {
+        for index in 0..4u32 {
+            self.write_access_with_size(
+                gfx2d_char_map_layer_addr(layer) + index,
+                u32::from(glyph),
+                MEM_SIZE_BYTE,
+            );
+        }
+    }
+
+    fn setup_multilayer_pattern(&mut self) {
+        for (index, color) in MULTILAYER_COLORS.iter().enumerate() {
+            self.write_access(palette_addr(index as u8), *color | 0xFF00_0000);
+        }
+        self.write_font_glyph(0, |col, row| if ((col + row) & 1) != 0 { 1 } else { 0 });
+        self.write_font_glyph(2, |col, _row| if col < 4 { 2 } else { 0 });
+        self.write_font_glyph(3, |_col, row| if row < 4 { 3 } else { 0 });
+
+        self.write_layer_char_map(0, 0);
+        self.write_layer_char_map(1, 2);
+        self.write_layer_char_map(2, 3);
+        for index in 0..4u32 {
+            self.write_access_with_size(GFX2D_BASE + 0x1C00 + index, 0x7F, MEM_SIZE_BYTE);
+        }
+    }
+
+    fn configure_layers(&mut self, config: &LayerConfig) {
+        for layer in 0..3u32 {
+            self.write_access(
+                gfx2d_scroll_x_addr(layer),
+                u32::from(config.scroll_x[layer as usize]),
+            );
+            self.write_access(
+                gfx2d_scroll_y_addr(layer),
+                u32::from(config.scroll_y[layer as usize]),
+            );
+        }
+        self.write_access(GFX2D_LAYER_ENABLE_ADDR, config.layer_enable);
+    }
+}
+
+const MULTILAYER_COLORS: [u32; 4] = [0x0011_2233, 0x0044_5566, 0x0077_8899, 0x00AA_BBCC];
+
+#[derive(Clone, Copy)]
+struct LayerConfig {
+    layer_enable: u32,
+    scroll_x: [u8; 3],
+    scroll_y: [u8; 3],
+}
+
+impl LayerConfig {
+    fn all_enabled() -> Self {
+        Self {
+            layer_enable: 7,
+            scroll_x: [0, 1, 3],
+            scroll_y: [0, 2, 1],
+        }
+    }
+}
+
+fn multilayer_expected_word(config: &LayerConfig, x: u8, y: u8) -> u32 {
+    let scrolled = |layer: usize| -> (u8, u8) {
+        (
+            (x.wrapping_add(config.scroll_x[layer])) & SCROLL_X_WRAP_MASK,
+            (y.wrapping_add(config.scroll_y[layer])) & SCROLL_Y_WRAP_MASK,
+        )
+    };
+    let (bg_x, bg_y) = scrolled(0);
+    let bg_index = if (((bg_x % 8) + (bg_y % 8)) & 1) != 0 {
+        1
+    } else {
+        0
+    };
+    let (fg_x, _fg_y) = scrolled(1);
+    let fg_index = if (fg_x % 8) < 4 { 2 } else { 0 };
+    let (_ui_x, ui_y) = scrolled(2);
+    let ui_index = if (ui_y % 8) < 4 { 3 } else { 0 };
+
+    let index: u8 = if ((config.layer_enable & GFX2D_LAYER_ENABLE_UI) != 0) && ui_index != 0 {
+        ui_index
+    } else if ((config.layer_enable & GFX2D_LAYER_ENABLE_FOREGROUND) != 0) && fg_index != 0 {
+        fg_index
+    } else if (config.layer_enable & GFX2D_LAYER_ENABLE_BACKGROUND) != 0 {
+        bg_index
+    } else {
+        0
+    };
+    MULTILAYER_COLORS[usize::from(index)]
 }
 
 #[test]
@@ -1112,6 +1205,170 @@ fn test_gfx2d_framebuffer_reset_mid_frame_recovers_cleanly() {
         );
         assert_eq!(h.read_access(GFX2D_FRAME_INDEX_ADDR), 1);
         h.assert_frame_matches(base, MIN_STRIDE, 6, 9);
+        h.assert_no_protocol_errors();
+    });
+}
+
+#[test]
+fn test_gfx2d_framebuffer_layer_registers_and_multilayer_composition() {
+    with_gfx2d_framebuffer_dut!(|dut| {
+        let mut h = Harness::new(dut, 3, 3, 91, 100, 0);
+        h.reset();
+
+        assert_eq!(
+            h.read_access(GFX2D_LAYER_ENABLE_ADDR),
+            GFX2D_LAYER_ENABLE_RESET
+        );
+        for layer in 0..3u32 {
+            assert_eq!(h.read_access(gfx2d_scroll_x_addr(layer)), 0);
+            assert_eq!(h.read_access(gfx2d_scroll_y_addr(layer)), 0);
+        }
+
+        let scroll_x_values = [0x1111_2222u32, 0x3333_4444, 0x5555_6666];
+        let scroll_y_values = [0x7777_8888u32, 0x9999_AAAA, 0xBBBB_CCCC];
+        for layer in 0..3u32 {
+            h.write_access(gfx2d_scroll_x_addr(layer), scroll_x_values[layer as usize]);
+            h.write_access(gfx2d_scroll_y_addr(layer), scroll_y_values[layer as usize]);
+        }
+        for layer in 0..3u32 {
+            assert_eq!(
+                h.read_access(gfx2d_scroll_x_addr(layer)),
+                scroll_x_values[layer as usize]
+            );
+            assert_eq!(
+                h.read_access(gfx2d_scroll_y_addr(layer)),
+                scroll_y_values[layer as usize]
+            );
+        }
+        h.write_access(GFX2D_LAYER_ENABLE_ADDR, u32::MAX);
+        assert_eq!(h.read_access(GFX2D_LAYER_ENABLE_ADDR), 7);
+        for offset in [0x0018u32, 0x001C, 0x0100, 0x0140, 0x0FC0] {
+            h.write_access(GFX2D_BASE + offset, 0xDEAD_BEEF);
+            assert_eq!(h.read_access(GFX2D_BASE + offset), 0);
+        }
+
+        h.setup_multilayer_pattern();
+
+        let base = 0x1000_0000;
+        let config = LayerConfig::all_enabled();
+        h.configure_layers(&config);
+        h.write_access(GFX2D_FB_BASE_ADDR, base);
+        h.write_access(GFX2D_FB_STRIDE_ADDR, MIN_STRIDE);
+        h.trigger_frame();
+        let status = h.wait_for_frame_idle();
+        assert_eq!(status & GFX2D_FRAMEBUFFER_STATUS_ERROR, 0);
+        h.assert_frame_matches_with(base, MIN_STRIDE, |x, y| {
+            multilayer_expected_word(&config, x, y)
+        });
+
+        for (index, (mask, label)) in [
+            (
+                3u32,
+                GFX2D_LAYER_ENABLE_BACKGROUND | GFX2D_LAYER_ENABLE_FOREGROUND,
+            ),
+            (1, GFX2D_LAYER_ENABLE_BACKGROUND),
+            (0, 0),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let frame_base = base + ((index as u32) + 1) * 0x1000;
+            let frame_config = LayerConfig {
+                layer_enable: mask,
+                ..config
+            };
+            h.configure_layers(&frame_config);
+            h.write_access(GFX2D_FB_BASE_ADDR, frame_base);
+            h.write_access(GFX2D_FB_STRIDE_ADDR, MIN_STRIDE);
+            h.trigger_frame();
+            let status = h.wait_for_frame_idle();
+            assert_eq!(status & GFX2D_FRAMEBUFFER_STATUS_ERROR, 0);
+            h.assert_frame_matches_with(frame_base, MIN_STRIDE, |x, y| {
+                multilayer_expected_word(&frame_config, x, y)
+            });
+            let _ = label;
+        }
+        h.assert_no_protocol_errors();
+    });
+}
+
+#[test]
+fn test_gfx2d_framebuffer_layer_config_snapshot_at_trigger() {
+    with_gfx2d_framebuffer_dut!(|dut| {
+        let mut h = Harness::new(dut, 3, 3, 97, 100, 0);
+        h.reset();
+        h.setup_multilayer_pattern();
+
+        let base = 0x1000_0000;
+        let initial = LayerConfig::all_enabled();
+        h.configure_layers(&initial);
+        h.write_access(GFX2D_FB_BASE_ADDR, base);
+        h.write_access(GFX2D_FB_STRIDE_ADDR, MIN_STRIDE);
+        h.trigger_frame();
+
+        let next = LayerConfig {
+            layer_enable: GFX2D_LAYER_ENABLE_BACKGROUND | GFX2D_LAYER_ENABLE_FOREGROUND,
+            scroll_x: [0, 5, 7],
+            scroll_y: [0, 6, 8],
+        };
+        h.configure_layers(&next);
+        // Busy trigger is ignored.
+        h.trigger_frame();
+
+        let status = h.wait_for_frame_idle();
+        assert_eq!(status & GFX2D_FRAMEBUFFER_STATUS_ERROR, 0);
+        h.assert_frame_matches_with(base, MIN_STRIDE, |x, y| {
+            multilayer_expected_word(&initial, x, y)
+        });
+
+        // Registers retained the writes made while busy, so the next trigger
+        // snapshots the new layer enable and scroll configuration.
+        h.trigger_frame();
+        let status = h.wait_for_frame_idle();
+        assert_eq!(status & GFX2D_FRAMEBUFFER_STATUS_ERROR, 0);
+        h.assert_frame_matches_with(base, MIN_STRIDE, |x, y| {
+            multilayer_expected_word(&next, x, y)
+        });
+        h.assert_no_protocol_errors();
+    });
+}
+
+#[test]
+fn test_gfx2d_framebuffer_ram_writes_immediately_before_trigger_are_visible() {
+    with_gfx2d_framebuffer_dut!(|dut| {
+        let mut h = Harness::new(dut, 3, 3, 101, 100, 0);
+        h.reset();
+        h.load_test_pattern();
+
+        let base = 0x1000_0000;
+        h.configure_frame(base, MIN_STRIDE, 0, 0);
+
+        let replacement_color = 0x000F_0F0F;
+        // Replace glyph 5 with solid palette index 1, remap tile 0 to glyph 5,
+        // and change palette entry 1, then trigger immediately after the last
+        // RAM write.
+        h.write_font_glyph(5, |_col, _row| 1);
+        h.write_access_with_size(GFX2D_CHAR_MAP_BASE_ADDR, 5, MEM_SIZE_BYTE);
+        h.write_access(palette_addr(1), replacement_color);
+        h.trigger_frame();
+
+        let status = h.wait_for_frame_idle();
+        assert_eq!(status & GFX2D_FRAMEBUFFER_STATUS_ERROR, 0);
+        h.assert_frame_matches_with(base, MIN_STRIDE, |x, y| {
+            if x < 8 && y < 8 {
+                replacement_color
+            } else {
+                let tile_x = usize::from(x / 8);
+                let tile_y = usize::from(y / 8);
+                let glyph = usize::from(CHAR_MAP[(tile_y * 2) + tile_x]);
+                let glyph_row = FONT_ROWS[glyph][usize::from(y % 8)];
+                if ((glyph_row >> (7 - (x % 8))) & 1) != 0 {
+                    replacement_color
+                } else {
+                    EXPECTED_PALETTE0
+                }
+            }
+        });
         h.assert_no_protocol_errors();
     });
 }
