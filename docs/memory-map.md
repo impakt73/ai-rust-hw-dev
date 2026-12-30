@@ -222,9 +222,10 @@ dropped. Unimplemented registers and banks 4+ read zero and ignore writes.
   software write completion.
 - **CONTROL enable CDC:** `CONTROL[0]` is stored in `render_clk` and synchronized
   into `video_clk` through an `ff_sync` (`BUS_CDC_SYNC_STAGES` stages). Scanout
-  latches the synchronized enable at `vblank_start` to gate the existing RGB
-  output stage; the renderer/pipeline and line buffer keep running while
-  disabled, and DE/HS/VS timing is unchanged. As with scroll, a write close to
+  latches the synchronized enable at `vblank_start`. When disabled, scanout
+  issues no line-render requests and performs no line-buffer prefetch reads, so
+  `gfx2d_core` and the line buffer stay idle; the output stage still drives
+  black RGB and DE/HS/VS timing is unchanged. As with scroll, a write close to
   the vblank boundary may be observed on either the current or next frame
   depending on CDC synchronization phase.
 - **FRAME_INDEX snapshot:** The scanout-domain frame counter increments once per
@@ -237,8 +238,8 @@ dropped. Unimplemented registers and banks 4+ read zero and ignore writes.
   never loses an update for arbitrary clock ratios.
 - **Video outputs and underrun:** `video_rgb`, `video_de`, `video_hs`, and
   `video_vs` are emitted from a common `video_clk` registered output stage.
-  `CONTROL[0]` gates `video_rgb` black at the scanout output stage while the
-  renderer/line buffer keeps running and sync/de timing stays unchanged. If a
+  `CONTROL[0]` gates `video_rgb` black at the scanout output stage and disables
+  scanout line rendering/prefetch while sync/de timing stays unchanged. If a
   requested scan line is not ready when scanout needs it (for example when
   `render_clk` is too slow or stopped), that line is output black (underrun)
   without changing DE/HS/VS timing. `video_skip` is tied low.
