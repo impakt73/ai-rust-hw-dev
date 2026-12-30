@@ -139,6 +139,7 @@ module gfx2d_core #(
     logic [7:0] font_mem_rdata [NUM_LAYERS];
     logic [7:0] lane_resp_index [NUM_LAYERS];
     logic [NUM_LAYERS-1:0] lane_resp_valid;
+    logic selected_overlay;
     logic [7:0] palette_mem_addr;
     logic [23:0] palette_mem_rdata;
 
@@ -242,25 +243,25 @@ module gfx2d_core #(
         end
     endgenerate
 
+    // All lanes share the same request/valid pipeline depth, so lane 0
+    // qualifies the shared lookup response for every layer.
+    assign lookup_any_resp_valid = lane_resp_valid[0];
+
     // Fixed-priority compositor over 8-bit palette indices. Highest layer
     // index wins; layers above background treat index 0 as transparent.
-    // Background (layer 0) is opaque when enabled. If nothing is selected,
-    // palette index 0 is used as the defined fallback.
+    // Background (layer 0) is opaque when enabled. If no overlay selects a
+    // color, the enabled background wins; otherwise palette index 0 is used as
+    // the defined fallback.
     always_comb begin
-        lookup_any_resp_valid = 1'b0;
-        for (int layer = 0; layer < NUM_LAYERS; layer++) begin
-            if (lane_resp_valid[layer]) begin
-                lookup_any_resp_valid = 1'b1;
-            end
-        end
-
         selected_palette_index = 8'h00;
+        selected_overlay = 1'b0;
         for (int layer = 1; layer < NUM_LAYERS; layer++) begin
             if (frame_layer_enable[layer] && (lane_resp_index[layer] != 8'h00)) begin
+                selected_overlay = 1'b1;
                 selected_palette_index = lane_resp_index[layer];
             end
         end
-        if (frame_layer_enable[0] && (selected_palette_index == 8'h00)) begin
+        if (!selected_overlay && frame_layer_enable[0]) begin
             selected_palette_index = lane_resp_index[0];
         end
     end
