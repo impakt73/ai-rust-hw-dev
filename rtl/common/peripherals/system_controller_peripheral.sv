@@ -61,6 +61,7 @@ module system_controller #(
     // Internal Registers
     // ========================================================================
     logic [31:0] boot_addr_reg;          // Stored boot address
+    logic [31:0] cpu_boot_addr_reg;      // Registered boot address output
     logic [31:0] halt_reg;               // Stored halt code
     logic        halt_request_pending;      // Sticky halt request state until CPU acknowledges halt
     logic [7:0]  led_out_reg;            // Stored LED output
@@ -225,6 +226,7 @@ module system_controller #(
             cpu_rst       <= 1'b0;
             cpu_boot      <= 1'b0;
             boot_addr_reg <= 32'h00000000;
+            cpu_boot_addr_reg <= 32'h00000000;
             halt_reg      <= 32'h00000000;
             halt_request_pending <= 1'b0;
             led_out_reg   <= 8'h00;
@@ -238,10 +240,18 @@ module system_controller #(
             // only while the external boot request is asserted, unless a
             // same-cycle REG_BOOT MMIO write is taking priority. MMIO BOOT
             // writes still generate a one-cycle cpu_boot pulse and keep the
-            // written address latched for later use.
+            // written address latched for later use. cpu_boot_addr_reg is
+            // captured alongside cpu_boot so the CPU sees a registered address
+            // aligned with the registered boot pulse.
             sys_rst       <= sys_reset_pending;
             cpu_rst       <= 1'b0;
             cpu_boot      <= reg_boot_write ? 1'b1 : ext_cpu_boot;
+            if (reg_boot_write)
+                cpu_boot_addr_reg <= mem_a_wdata;
+            else if (ext_cpu_boot)
+                cpu_boot_addr_reg <= ext_cpu_boot_addr;
+            else
+                cpu_boot_addr_reg <= boot_addr_reg;
             req_cpu_halt  <= halt_request_pending;  // Keep asserting the request until cpu_halted is observed
             sys_reset_pending <= 1'b0;
             if (cpu_halted)
@@ -378,16 +388,7 @@ module system_controller #(
         end
     end
 
-    always_comb begin
-        if (reg_boot_write) begin
-            cpu_boot_addr = mem_a_wdata;
-        end else if (ext_cpu_boot) begin
-            cpu_boot_addr = ext_cpu_boot_addr;
-        end else begin
-            cpu_boot_addr = boot_addr_reg;
-        end
-    end
-
+    assign cpu_boot_addr = cpu_boot_addr_reg;
     assign halted_value  = halt_reg;
     
 endmodule
