@@ -36,6 +36,9 @@
 //   - An invalid trigger while idle (unaligned base/stride or
 //     stride < ACTIVE_WIDTH * 4) leaves BUSY low and sets sticky ERROR.
 //   - Triggers and other FRAME_START writes while BUSY are ignored.
+//   - RAM writes (CHAR_MAP/FONT/PALETTE) are accepted only while not BUSY;
+//     writes attempted while BUSY are acknowledged and dropped to avoid
+//     read/write collisions in the renderer memories.
 //   - FRAME_INDEX increments when the writer finishes the final line and
 //     reports completion back to the render/MMIO domain.
 //
@@ -223,6 +226,8 @@ module gfx2d_framebuffer_peripheral #(
     logic [PALETTE_ADDR_WIDTH-1:0] palette_ram_waddr;
     logic [23:0] palette_ram_wdata;
     logic        palette_ram_we;
+    logic        frame_busy_reg;
+    logic        core_renderer_idle_unused;
 
     logic [2:0]  periph_reg_index;
 
@@ -255,15 +260,23 @@ module gfx2d_framebuffer_peripheral #(
         endcase
     end
 
-    assign char_ram_we = periph_mem_a_handshake && periph_mem_a_we && periph_char_map_access;
+    // RAM writes are accepted only while no frame is in flight. frame_busy_reg
+    // clears after the final line is written/drained and the writer and line
+    // scheduler are done, so gating on it avoids same-address dual-port RAM
+    // read/write collisions. Writes while BUSY are acknowledged and dropped.
+    assign char_ram_we =
+        periph_mem_a_handshake && periph_mem_a_we && periph_char_map_access &&
+        !frame_busy_reg;
     assign char_ram_waddr = CHARMAP_ADDR_WIDTH'(periph_addr_offset[CHARMAP_ADDR_WIDTH-1:0]);
     assign char_ram_wdata = periph_mem_a_wdata[7:0];
 
-    assign font_ram_we = periph_mem_a_handshake && periph_mem_a_we && periph_font_access;
+    assign font_ram_we =
+        periph_mem_a_handshake && periph_mem_a_we && periph_font_access && !frame_busy_reg;
     assign font_ram_waddr = FONT_ADDR_WIDTH'(periph_addr_offset[FONT_ADDR_WIDTH-1:0]);
     assign font_ram_wdata = periph_mem_a_wdata[7:0];
 
-    assign palette_ram_we = periph_mem_a_handshake && periph_mem_a_we && periph_palette_access;
+    assign palette_ram_we =
+        periph_mem_a_handshake && periph_mem_a_we && periph_palette_access && !frame_busy_reg;
     assign palette_ram_waddr =
         PALETTE_ADDR_WIDTH'(periph_addr_offset[2 +: PALETTE_ADDR_WIDTH]);
     assign palette_ram_wdata = periph_mem_a_wdata[23:0];
@@ -278,7 +291,6 @@ module gfx2d_framebuffer_peripheral #(
     logic [31:0] frame_index_reg;
     logic [31:0] response_data;
     logic        response_pending;
-    logic        frame_busy_reg;
     logic        frame_done_reg;
     logic        frame_error_reg;
 
@@ -559,7 +571,8 @@ module gfx2d_framebuffer_peripheral #(
         .line_wr_slot(lb_wr_slot),
         .line_wr_x(lb_wr_x),
         .line_wr_rgb(lb_wr_rgb),
-        .line_wr_line_commit(lb_wr_line_commit)
+        .line_wr_line_commit(lb_wr_line_commit),
+        .renderer_idle(core_renderer_idle_unused)
     );
 
     // -------------------------------------------------------------------------

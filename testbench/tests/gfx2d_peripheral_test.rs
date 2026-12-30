@@ -1346,6 +1346,72 @@ fn test_gfx2d_ram_windows_are_write_only() {
 }
 
 #[test]
+fn test_gfx2d_ram_writes_require_parked_renderer() {
+    with_gfx2d_dut!(|dut| {
+        reset(&mut dut);
+        load_test_pattern(&mut dut);
+        set_video_enable(&mut dut, true);
+
+        let baseline_pixels = capture_active_frame_pixels(&mut dut, 2);
+        assert_rendered_pixels(&baseline_pixels, expected_pixel, "baseline frame");
+
+        // Valid writes to all three RAMs while video is active are acknowledged
+        // and dropped.
+        write_access(&mut dut, palette_addr(1), 0x0011_2233);
+        write_access_with_size(&mut dut, font_addr(2, 0, 0), 0, MEM_SIZE_BYTE);
+        write_access_with_size(&mut dut, GFX2D_CHAR_MAP_BASE_ADDR + 2, 0, MEM_SIZE_BYTE);
+        let after_enabled_attempts = capture_active_frame_pixels(&mut dut, 1);
+        assert_rendered_pixels(
+            &after_enabled_attempts,
+            expected_pixel,
+            "frame after RAM writes attempted while video enabled",
+        );
+
+        // Write CONTROL=0 near the start of an active frame. The disable only
+        // latches at the next vblank boundary, so the renderer is still active
+        // and writes attempted immediately after the disable must be dropped.
+        wait_for_active_frame_start(&mut dut, 1);
+        set_video_enable(&mut dut, false);
+        write_access(&mut dut, palette_addr(0), 0x0044_5566);
+        write_access_with_size(&mut dut, font_addr(4, 7, 7), 0, MEM_SIZE_BYTE);
+        write_access_with_size(&mut dut, GFX2D_CHAR_MAP_BASE_ADDR + 1, 0, MEM_SIZE_BYTE);
+
+        // Wait for the disabled scanout/renderer/line-buffer path to park.
+        AlignedClock.tick_n(&mut dut, GFX2D_FRAME_CYCLES * 2);
+
+        // Writes accepted after the disabled path is parked take effect on the
+        // next enabled frame.
+        let replacement_color = 0x000F_0F0F;
+        for row in 0..8u8 {
+            for col in 0..8u8 {
+                write_access_with_size(&mut dut, font_addr(5, row, col), 1, MEM_SIZE_BYTE);
+            }
+        }
+        write_access_with_size(&mut dut, GFX2D_CHAR_MAP_BASE_ADDR, 5, MEM_SIZE_BYTE);
+        write_access(&mut dut, palette_addr(1), replacement_color);
+
+        set_video_enable(&mut dut, true);
+        let pixels = capture_active_frame_pixels(&mut dut, 2);
+        assert_rendered_pixels(
+            &pixels,
+            |x, y| {
+                if x < 8 && y < 8 {
+                    replacement_color
+                } else {
+                    let baseline = expected_pixel(x, y);
+                    if baseline == 0x00FF_FFFF {
+                        replacement_color
+                    } else {
+                        baseline
+                    }
+                }
+            },
+            "frame after parked RAM writes",
+        );
+    });
+}
+
+#[test]
 fn test_gfx2d_frame_index_advances_once_per_frame() {
     with_gfx2d_dut!(|dut| {
         reset(&mut dut);

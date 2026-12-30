@@ -140,6 +140,14 @@ the renderer.
   and dropped.
 - **CPU visibility:** the renderer owns the RAM read ports exclusively; CPU accesses to the RAM
   windows are write-only and reads return zero.
+- **RAM write window:** RAM writes are accepted only while the renderer/scanout path is parked
+  and idle: video must be disabled (the disable has latched at a `vblank_start` boundary), no
+  line request may be in flight, and the render core, line buffer, and scanout scheduling state
+  must have drained. This prevents simultaneous read/write collisions in the dual-port GFX2D
+  RAMs. Writes attempted while video is enabled—or mid-frame before a disable has parked the
+  renderer—are acknowledged and dropped without modifying RAM contents. Software should disable
+  video, then write RAMs once the renderer has parked (for example after waiting for the
+  previously enabled frame to finish), then re-enable video.
 - **Palette write format:** writes ignore `wdata[31:24]`.
 - **Clock domains:** GFX2D uses three clock domains:
   - `sys_clk`: CPU/host bus side of `bus_cdc_bridge`.
@@ -169,15 +177,15 @@ the renderer.
   boundary apply to the following frame. A write issued right at the boundary may land on
   either side of the video-to-render request/CDC synchronization, so the frame immediately
   following such a boundary write may observe the old or new scroll value; the following frame
-  observes the new value. Because RAM writes also cross into `render_clk`, their visible effect
-  can shift by up to roughly one rendered line / frame boundary relative to software write
-  completion.
+  observes the new value. RAM writes are accepted only in the parked/idle write window
+  described above, so an accepted RAM write is visible to any subsequently started frame.
 - **CONTROL enable CDC:** `CONTROL[0]` is stored in `render_clk` and synchronized into
   `video_clk` through an `ff_sync` (`BUS_CDC_SYNC_STAGES` stages). Scanout latches the
-  synchronized enable at `vblank_start` to gate the existing RGB output stage; the
-  renderer/pipeline and line buffer keep running while disabled, and DE/HS/VS timing is
-  unchanged. As with scroll, a write close to the vblank boundary may be observed on either
-  the current or next frame depending on CDC synchronization phase.
+  synchronized enable at `vblank_start`. When disabled, scanout issues no line-render requests
+  and performs no line-buffer prefetch reads, so `gfx2d_core` and the line buffer stay idle;
+  the output stage still drives black RGB and DE/HS/VS timing is unchanged. As with scroll, a
+  write close to the vblank boundary may be observed on either the current or next frame
+  depending on CDC synchronization phase.
 - **FRAME_INDEX snapshot:** The scanout-domain frame counter increments once per scanout
   `frame_start` pulse and resets to 0. A continuous request/acknowledge `cdc_handshake`
   snapshots the counter into a `render_clk` shadow register that services MMIO reads locally.
@@ -187,9 +195,9 @@ the renderer.
   arbitrary clock ratios.
 - **Video outputs and underrun:** `video_rgb`, `video_de`, `video_hs`, and `video_vs` are
   emitted from a common `video_clk` registered output stage. `CONTROL[0]` gates `video_rgb`
-  black at the scanout output stage while the renderer/line buffer keeps running and sync/de
-  timing stays unchanged. If a requested scan line is not ready when scanout needs it (for
-  example when `render_clk` is too slow or stopped), that line is output black (underrun)
+  black at the scanout output stage and disables scanout line rendering/prefetch while
+  sync/de timing stays unchanged. If a requested scan line is not ready when scanout needs it
+  (for example when `render_clk` is too slow or stopped), that line is output black (underrun)
   without changing DE/HS/VS timing. `video_skip` is tied low.
 - **Reset:** `sys_clk`, `render_clk`, and `video_clk` domains each use synchronous active-high
   reset sampled from the common `rst` input through their own synchronizers. `video_line_buffer`
@@ -238,6 +246,11 @@ into SDRAM through the existing GFX2D bus-master port.
   `CHAR_MAP RAM` and `FONT RAM` accept byte accesses only. Unsupported sizes/alignments are
   acknowledged and dropped. RAM windows are write-only and reads return zero; palette writes
   ignore `wdata[31:24]`.
+- **RAM write window:** `CHAR_MAP`, `FONT`, and `PALETTE` writes are accepted only while
+  `STATUS.BUSY` is 0 (no frame in progress and the line/writer path is drained). Writes
+  attempted while BUSY are acknowledged and dropped without modifying RAM contents or setting
+  `ERROR`. This prevents simultaneous read/write collisions in the dual-purpose GFX2D RAMs;
+  software must wait for BUSY to clear before updating RAM contents for the next frame.
 - **Trigger and status semantics:** A valid `FRAME_START` write (bit 0 = 1) while not BUSY
   latches `SCROLL_X`, `SCROLL_Y`, `FRAMEBUFFER_BASE`, and `FRAMEBUFFER_STRIDE`, clears
   `DONE`/`ERROR`, sets `BUSY`, and starts rendering one frame. Writes to `FRAME_START` while
