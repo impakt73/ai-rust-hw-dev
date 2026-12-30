@@ -37,9 +37,9 @@ on:
 
 jobs:
   test:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     env:
-      FPGA_TOOL_CACHE_VERSION: v4
+      FPGA_TOOL_CACHE_VERSION: v5
     
     steps:
     - uses: actions/checkout@v4
@@ -51,7 +51,7 @@ jobs:
       uses: awalsh128/cache-apt-pkgs-action@v1
       with:
         packages: verilator libasound2-dev libudev-dev yosys fpga-trellis fpga-trellis-database nextpnr-ecp5 openfpgaloader
-        version: v5
+        version: v6
     
     - name: Verify Verilator installation
       run: verilator --version
@@ -82,9 +82,9 @@ jobs:
           ~/.cargo/registry/cache/
           ~/.cargo/git/db/
           target/
-        key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+        key: ${{ runner.os }}-ubuntu-26.04-cargo-${{ hashFiles('**/Cargo.lock') }}
         restore-keys: |
-          ${{ runner.os }}-cargo-
+          ${{ runner.os }}-ubuntu-26.04-cargo-
 
     - name: Cache default FPGA synthesis artifacts
       id: fpga-cache
