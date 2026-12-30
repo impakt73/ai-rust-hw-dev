@@ -126,20 +126,18 @@ const GLYPH_HSTRIPES: u8 = 138;
 const GLYPH_DIAMOND: u8 = 139;
 
 // Multi-layer overlay glyphs. Foreground/UI palette index 0 is transparent.
+// Overlays stay in left/right side bands so the center background text stays
+// visible.
 const GLYPH_TRANSPARENT: u8 = 140;
 const GLYPH_FG_CHECKER_A: u8 = 141;
 const GLYPH_FG_CHECKER_B: u8 = 142;
-const GLYPH_UI_TOP: u8 = 143;
-const GLYPH_UI_BOTTOM: u8 = 144;
-const GLYPH_UI_LEFT: u8 = 145;
-const GLYPH_UI_RIGHT: u8 = 146;
-const GLYPH_UI_TOP_LEFT: u8 = 147;
-const GLYPH_UI_TOP_RIGHT: u8 = 148;
-const GLYPH_UI_BOTTOM_LEFT: u8 = 149;
-const GLYPH_UI_BOTTOM_RIGHT: u8 = 150;
+const GLYPH_UI_LEFT: u8 = 143;
+const GLYPH_UI_RIGHT: u8 = 144;
 
-const OVERLAY_TILE_X_MIN: u32 = 10;
-const OVERLAY_TILE_X_MAX: u32 = 23;
+const FG_LEFT_TILE_X_MIN: u32 = 4;
+const FG_LEFT_TILE_X_MAX: u32 = 5;
+const FG_RIGHT_TILE_X_MIN: u32 = 26;
+const FG_RIGHT_TILE_X_MAX: u32 = 27;
 const OVERLAY_TILE_Y_MIN: u32 = 7;
 const OVERLAY_TILE_Y_MAX: u32 = 20;
 
@@ -390,10 +388,10 @@ fn make_overlay_checker_glyph(glyph: u8, color: u8, invert: bool) {
 }
 
 #[inline(never)]
-fn make_ui_edge_glyph(glyph: u8, color: u8, top: bool, bottom: bool, left: bool, right: bool) {
+fn make_ui_border_glyph(glyph: u8, color: u8, left_border: bool) {
     for y in 0..8u32 {
         for x in 0..8u32 {
-            let edge = (top && y < 2) || (bottom && y >= 6) || (left && x < 2) || (right && x >= 6);
+            let edge = if left_border { x < 2 } else { x >= 6 };
             write_glyph_pixel(glyph, y, x, if edge { color } else { PAL_BLACK });
         }
     }
@@ -560,21 +558,8 @@ fn program_font() {
     make_solid_glyph(GLYPH_TRANSPARENT, PAL_BLACK);
     make_overlay_checker_glyph(GLYPH_FG_CHECKER_A, PAL_LAYER_FG_A, false);
     make_overlay_checker_glyph(GLYPH_FG_CHECKER_B, PAL_LAYER_FG_B, true);
-    make_ui_edge_glyph(GLYPH_UI_TOP, PAL_LAYER_UI, true, false, false, false);
-    make_ui_edge_glyph(GLYPH_UI_BOTTOM, PAL_LAYER_UI, false, true, false, false);
-    make_ui_edge_glyph(GLYPH_UI_LEFT, PAL_LAYER_UI, false, false, true, false);
-    make_ui_edge_glyph(GLYPH_UI_RIGHT, PAL_LAYER_UI, false, false, false, true);
-    make_ui_edge_glyph(GLYPH_UI_TOP_LEFT, PAL_LAYER_UI, true, false, true, false);
-    make_ui_edge_glyph(GLYPH_UI_TOP_RIGHT, PAL_LAYER_UI, true, false, false, true);
-    make_ui_edge_glyph(GLYPH_UI_BOTTOM_LEFT, PAL_LAYER_UI, false, true, true, false);
-    make_ui_edge_glyph(
-        GLYPH_UI_BOTTOM_RIGHT,
-        PAL_LAYER_UI,
-        false,
-        true,
-        false,
-        true,
-    );
+    make_ui_border_glyph(GLYPH_UI_LEFT, PAL_LAYER_UI, true);
+    make_ui_border_glyph(GLYPH_UI_RIGHT, PAL_LAYER_UI, false);
 }
 
 fn program_char_map() {
@@ -586,29 +571,27 @@ fn program_char_map() {
     }
 }
 
-fn overlay_tile(tile_x: u32, tile_y: u32) -> bool {
-    (OVERLAY_TILE_X_MIN..=OVERLAY_TILE_X_MAX).contains(&tile_x)
-        && (OVERLAY_TILE_Y_MIN..=OVERLAY_TILE_Y_MAX).contains(&tile_y)
+fn fg_overlay_tile(tile_x: u32, tile_y: u32) -> bool {
+    if !(OVERLAY_TILE_Y_MIN..=OVERLAY_TILE_Y_MAX).contains(&tile_y) {
+        return false;
+    }
+    (FG_LEFT_TILE_X_MIN..=FG_LEFT_TILE_X_MAX).contains(&tile_x)
+        || (FG_RIGHT_TILE_X_MIN..=FG_RIGHT_TILE_X_MAX).contains(&tile_x)
 }
 
-fn ui_frame_glyph(tile_x: u32, tile_y: u32) -> u8 {
-    if !overlay_tile(tile_x, tile_y) {
+fn ui_border_tile(tile_x: u32, tile_y: u32) -> bool {
+    (OVERLAY_TILE_Y_MIN..=OVERLAY_TILE_Y_MAX).contains(&tile_y)
+        && (tile_x == FG_LEFT_TILE_X_MAX || tile_x == FG_RIGHT_TILE_X_MIN)
+}
+
+fn ui_border_glyph(tile_x: u32, tile_y: u32) -> u8 {
+    if !ui_border_tile(tile_x, tile_y) {
         return GLYPH_TRANSPARENT;
     }
-    let top = tile_y == OVERLAY_TILE_Y_MIN;
-    let bottom = tile_y == OVERLAY_TILE_Y_MAX;
-    let left = tile_x == OVERLAY_TILE_X_MIN;
-    let right = tile_x == OVERLAY_TILE_X_MAX;
-    match (top, bottom, left, right) {
-        (true, _, true, _) => GLYPH_UI_TOP_LEFT,
-        (true, _, _, true) => GLYPH_UI_TOP_RIGHT,
-        (_, true, true, _) => GLYPH_UI_BOTTOM_LEFT,
-        (_, true, _, true) => GLYPH_UI_BOTTOM_RIGHT,
-        (true, _, _, _) => GLYPH_UI_TOP,
-        (_, true, _, _) => GLYPH_UI_BOTTOM,
-        (_, _, true, _) => GLYPH_UI_LEFT,
-        (_, _, _, true) => GLYPH_UI_RIGHT,
-        _ => GLYPH_TRANSPARENT,
+    if tile_x == FG_LEFT_TILE_X_MAX {
+        GLYPH_UI_LEFT
+    } else {
+        GLYPH_UI_RIGHT
     }
 }
 
@@ -618,7 +601,7 @@ fn program_layer_char_maps() {
     for tile_y in 0..TILE_ROWS {
         for tile_x in 0..TILE_COLUMNS {
             let index = tile_y * TILE_COLUMNS + tile_x;
-            let fg_glyph = if overlay_tile(tile_x, tile_y) {
+            let fg_glyph = if fg_overlay_tile(tile_x, tile_y) {
                 if ((tile_x + tile_y) & 1) == 0 {
                     GLYPH_FG_CHECKER_A
                 } else {
@@ -628,7 +611,7 @@ fn program_layer_char_maps() {
                 GLYPH_TRANSPARENT
             };
             write_byte(fg_base + index, fg_glyph);
-            write_byte(ui_base + index, ui_frame_glyph(tile_x, tile_y));
+            write_byte(ui_base + index, ui_border_glyph(tile_x, tile_y));
         }
     }
 }
@@ -703,7 +686,7 @@ fn foreground_index(x: u32, y: u32, scroll_x: u32, scroll_y: u32) -> u8 {
     let scrolled_y = (y + scroll_y) & 0xFF;
     let tile_x = scrolled_x / 8;
     let tile_y = scrolled_y / 8;
-    if !overlay_tile(tile_x, tile_y) {
+    if !fg_overlay_tile(tile_x, tile_y) {
         return 0;
     }
     let glyph = if ((tile_x + tile_y) & 1) == 0 {
@@ -733,17 +716,15 @@ fn ui_index(x: u32, y: u32, scroll_x: u32, scroll_y: u32) -> u8 {
     let scrolled_y = (y + scroll_y) & 0xFF;
     let tile_x = scrolled_x / 8;
     let tile_y = scrolled_y / 8;
-    if !overlay_tile(tile_x, tile_y) {
+    if !ui_border_tile(tile_x, tile_y) {
         return 0;
     }
-    let top = tile_y == OVERLAY_TILE_Y_MIN;
-    let bottom = tile_y == OVERLAY_TILE_Y_MAX;
-    let left = tile_x == OVERLAY_TILE_X_MIN;
-    let right = tile_x == OVERLAY_TILE_X_MAX;
     let px = scrolled_x % 8;
-    let py = scrolled_y % 8;
-    let on_border =
-        (top && py < 2) || (bottom && py >= 6) || (left && px < 2) || (right && px >= 6);
+    let on_border = if tile_x == FG_LEFT_TILE_X_MAX {
+        px < 2
+    } else {
+        px >= 6
+    };
     if on_border {
         PAL_LAYER_UI
     } else {
