@@ -202,7 +202,7 @@ All SystemVerilog code should pass Verilator linting before being committed.
 **Important:** CI automatically runs FPGA synthesis verification on all SystemVerilog changes. The design must successfully synthesize to the default ECP5 target (`ecp5_icepi_zero`) using Yosys/nextpnr-ecp5.
 
 **Key constraints:**
-- Target frequency: 50 MHz
+- Target frequency: 100 MHz `sys_clk` with >= 1.0 ns post-route setup slack (50 MHz board `clk` input)
 - Resource limit: 24,288 LUT4-class combinational cells
 - The default open-source target keeps `ENABLE_F_EXT=0`; check current build reports for the latest resource/timing headroom
 

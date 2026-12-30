@@ -19,6 +19,7 @@ Current baseline characteristics for that target:
 - **Clocking**: 50 MHz board oscillator reference for PLL and board reset button debounce; single 100 MHz PLL `out0` clock shared by system, LED PWM, and SDRAM controller (plus 225° forwarded clock and 270° DQ sample clock)
 - **Programming default**: SRAM (`PROGRAM_MODE=sram`)
 - **Primary artifact**: `build/ecp5_icepi_zero/riscv_fpga.bit`
+- **Timing target**: the 100 MHz `sys_clk` domain must report at least **100 MHz** with **>= 1.0 ns** post-route setup slack (equivalent to >= 111.11 MHz Fmax at a 10 ns period). `make` enforces this through `fpga_timing_check.py`.
 - **Host link**: UART-backed host bus through `fpga_common_top`
 
 ## Quick start
@@ -131,6 +132,9 @@ Generated artifacts land under `build/<target>/`:
 - `riscv_fpga_stats.json`
 - `riscv_fpga_stats.md`
 
+For `ecp5_icepi_zero`, the stats target the 100 MHz `sys_clk` domain and report both
+frequency margin and post-route setup slack against the 1.0 ns minimum.
+
 Stats are currently implemented for:
 
 - `ecp5_icepi_zero`
@@ -166,7 +170,9 @@ nextpnr-ecp5 --25k --package CABGA256 \
 
 ### Report top paths and thresholds
 
-`sys_clk` at 100 MHz (10 ns period) is the default analysis target:
+`sys_clk` at 100 MHz (10 ns period) is the default analysis target. The ECP5
+iCE Pi Zero acceptance floor is **1.0 ns** of setup slack, so endpoints reported
+below `slack 1.000 ns` are regressions:
 
 ```bash
 cd rtl/fpga
@@ -240,4 +246,4 @@ make check-tools
 
 ## CI policy
 
-GitHub Actions now verifies synthesis only for the default **`ecp5_icepi_zero`** target. Vendor-tool flows remain checked-in and reviewable, but they are intentionally outside the default CI environment.
+GitHub Actions now verifies synthesis only for the default **`ecp5_icepi_zero`** target, including the 100 MHz `sys_clk` target and 1.0 ns minimum setup slack enforced by `fpga_timing_check.py`. Vendor-tool flows remain checked-in and reviewable, but they are intentionally outside the default CI environment.

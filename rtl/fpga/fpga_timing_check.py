@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 
 import argparse
+import json
 import re
 import sys
 from pathlib import Path
@@ -10,6 +11,9 @@ from typing import List, NamedTuple, Optional, Set
 SCRIPT_DIR = Path(__file__).resolve().parent
 MIN_PYTHON = (3, 10)
 WNS_SEARCH_WINDOW = 8
+ECP5_ICEPI_ZERO_REQUIRED_CLOCK = "sys_clk"
+ECP5_ICEPI_ZERO_REQUIRED_FREQUENCY_MHZ = 100.0
+ECP5_ICEPI_ZERO_REQUIRED_SLACK_NS = 1.0
 
 if sys.version_info < MIN_PYTHON:
     version = ".".join(str(part) for part in MIN_PYTHON)
@@ -79,6 +83,56 @@ def first_matching_float(text: str, patterns: List[str]) -> Optional[float]:
     return None
 
 
+def parse_nextpnr_timing_results(
+    path: Path, text: str
+) -> List[Ecp5TimingResult]:
+    pattern = re.compile(
+        r"Max frequency for clock\s+'([^']+)':\s+([0-9.]+)\s+MHz\s+\((PASS|FAIL)\s+at\s+([0-9.]+)\s+MHz\)"
+    )
+    results = [
+        Ecp5TimingResult(
+            path=path,
+            clock_name=match.group(1),
+            max_frequency_mhz=float(match.group(2)),
+            status=match.group(3),
+            target_frequency_mhz=float(match.group(4)),
+        )
+        for match in pattern.finditer(text)
+    ]
+    if results:
+        return results
+
+    # nextpnr --report emits JSON with an "fmax" table keyed by clock name.
+    try:
+        report = json.loads(text)
+    except json.JSONDecodeError:
+        return []
+    fmax = report.get("fmax") if isinstance(report, dict) else None
+    if not isinstance(fmax, dict):
+        return []
+    for clock_name, entry in fmax.items():
+        if not isinstance(entry, dict):
+            continue
+        achieved = entry.get("achieved")
+        constraint = entry.get("constraint")
+        if achieved is None or constraint is None:
+            continue
+        max_frequency_mhz = float(achieved)
+        target_frequency_mhz = float(constraint)
+        results.append(
+            Ecp5TimingResult(
+                path=path,
+                clock_name=str(clock_name),
+                max_frequency_mhz=max_frequency_mhz,
+                status=(
+                    "PASS" if max_frequency_mhz >= target_frequency_mhz else "FAIL"
+                ),
+                target_frequency_mhz=target_frequency_mhz,
+            )
+        )
+    return results
+
+
 def check_ecp5_icepi_zero(build_dir: Path) -> str:
     candidates = unique_existing_paths(
         build_dir, ["riscv_fpga_timing.rpt", "nextpnr.log"]
@@ -86,25 +140,17 @@ def check_ecp5_icepi_zero(build_dir: Path) -> str:
     if not candidates:
         fail(f"No ECP5 timing artifacts found under {build_dir}")
 
-    pattern = re.compile(
-        r"Max frequency for clock\s+'([^']+)':\s+([0-9.]+)\s+MHz\s+\((PASS|FAIL)\s+at\s+([0-9.]+)\s+MHz\)"
-    )
     final_timing_by_clock = {}
     for path in candidates:
-        for match in pattern.finditer(load_text(path)):
-            result = Ecp5TimingResult(
-                path=path,
-                clock_name=match.group(1),
-                max_frequency_mhz=float(match.group(2)),
-                status=match.group(3),
-                target_frequency_mhz=float(match.group(4)),
-            )
+        for result in parse_nextpnr_timing_results(path, load_text(path)):
             final_timing_by_clock[result.clock_name] = result
 
     results = list(final_timing_by_clock.values())
 
     if not results:
-        fail(f"Unable to parse nextpnr timing status from {', '.join(str(path) for path in candidates)}")
+        fail(
+            f"Unable to parse nextpnr timing status from {', '.join(str(path) for path in candidates)}"
+        )
 
     failing = [result for result in results if result.status == "FAIL"]
     if failing:
@@ -113,13 +159,59 @@ def check_ecp5_icepi_zero(build_dir: Path) -> str:
             f"{failing[0].max_frequency_mhz:.2f} MHz < target {failing[0].target_frequency_mhz:.2f} MHz"
         )
 
-    slowest = min(
-        results,
-        key=lambda result: result.max_frequency_mhz - result.target_frequency_mhz,
+    required_clock_results = [
+        result
+        for result in results
+        if ECP5_ICEPI_ZERO_REQUIRED_CLOCK in result.clock_name.lower()
+    ]
+    if not required_clock_results:
+        fail(
+            f"Required ECP5 clock '{ECP5_ICEPI_ZERO_REQUIRED_CLOCK}' not found in timing results from "
+            f"{', '.join(str(path) for path in candidates)}"
+        )
+
+    validated = []
+    for result in results:
+        is_required_clock = (
+            ECP5_ICEPI_ZERO_REQUIRED_CLOCK in result.clock_name.lower()
+        )
+        target_frequency_mhz = (
+            max(
+                result.target_frequency_mhz,
+                ECP5_ICEPI_ZERO_REQUIRED_FREQUENCY_MHZ,
+            )
+            if is_required_clock
+            else result.target_frequency_mhz
+        )
+        if result.max_frequency_mhz < target_frequency_mhz:
+            fail(
+                f"Timing failed for {result.clock_name} in {result.path}: "
+                f"{result.max_frequency_mhz:.2f} MHz < target {target_frequency_mhz:.2f} MHz"
+            )
+        if result.max_frequency_mhz <= 0.0:
+            fail(
+                f"Timing failed for {result.clock_name} in {result.path}: "
+                f"invalid max frequency {result.max_frequency_mhz:.2f} MHz"
+            )
+        slack_ns = (
+            1000.0 / target_frequency_mhz - 1000.0 / result.max_frequency_mhz
+        )
+        if slack_ns < ECP5_ICEPI_ZERO_REQUIRED_SLACK_NS:
+            fail(
+                f"Timing failed for {result.clock_name} in {result.path}: "
+                f"{result.max_frequency_mhz:.2f} MHz at {target_frequency_mhz:.2f} MHz target "
+                f"leaves {slack_ns:.3f} ns slack < required "
+                f"{ECP5_ICEPI_ZERO_REQUIRED_SLACK_NS:.3f} ns"
+            )
+        validated.append((result, target_frequency_mhz, slack_ns))
+
+    slowest, target_frequency_mhz, slack_ns = min(
+        validated, key=lambda item: item[2]
     )
     return (
         f"Timing PASS for {slowest.clock_name} in {slowest.path}: "
-        f"{slowest.max_frequency_mhz:.2f} MHz >= target {slowest.target_frequency_mhz:.2f} MHz"
+        f"{slowest.max_frequency_mhz:.2f} MHz >= target {target_frequency_mhz:.2f} MHz, "
+        f"slack {slack_ns:.2f} ns >= required {ECP5_ICEPI_ZERO_REQUIRED_SLACK_NS:.2f} ns"
     )
 
 
