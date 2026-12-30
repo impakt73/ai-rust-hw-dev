@@ -708,10 +708,15 @@ module gfx2d_peripheral #(
         sync_hblank_start && active_scan_line && (lines_in_use != 2'd0);
     assign lines_in_use_after_release =
         {1'b0, lines_in_use} - (line_end_counted ? 3'd1 : 3'd0);
+    // A disabled frame issues no line-render requests, so gfx2d_core and the
+    // line buffer stay idle until the enable latches at a vblank boundary.
     assign allow_plan_req =
-        (plan_remaining != '0) && (lines_in_use_after_release < 3'd2);
+        renderer_video_enable &&
+        (plan_remaining != '0) &&
+        (lines_in_use_after_release < 3'd2);
 
-    assign lb_rd_req_valid = sync_vblank_start || allow_plan_req;
+    assign lb_rd_req_valid =
+        sync_vblank_start ? video_enable_sync_video : allow_plan_req;
     assign lb_rd_req_line_y = sync_vblank_start ? '0 : next_req_line_y;
     assign lb_rd_req_slot = sync_vblank_start ? 1'b0 : next_req_line_y[0];
     assign lb_req_fire = lb_rd_req_valid && lb_rd_req_ready;
@@ -722,7 +727,7 @@ module gfx2d_peripheral #(
         (sync_scan_x < H_COUNTER_WIDTH'(PREFETCH_START + VIDEO_ACTIVE_WIDTH));
     assign prefetch_x =
         ACTIVE_X_WIDTH'(sync_scan_x - H_COUNTER_WIDTH'(PREFETCH_START));
-    assign lb_rd_en = prefetch_window && front_valid;
+    assign lb_rd_en = renderer_video_enable && prefetch_window && front_valid;
     assign lb_rd_x = prefetch_x;
 
     assign release_front =
@@ -751,7 +756,11 @@ module gfx2d_peripheral #(
             slot_req_count[1] <= 2'd0;
         end else begin
             if (sync_vblank_start) begin
-                if (lb_req_fire) begin
+                if (!video_enable_sync_video) begin
+                    plan_remaining <= '0;
+                    next_req_line_y <= '0;
+                    lines_in_use <= 2'd0;
+                end else if (lb_req_fire) begin
                     plan_remaining <= LINE_COUNT_WIDTH'(VIDEO_ACTIVE_HEIGHT - 1);
                     next_req_line_y <= ACTIVE_Y_WIDTH'(1);
                     lines_in_use <= 2'd1;
@@ -787,7 +796,7 @@ module gfx2d_peripheral #(
 
             if (sync_line_start && active_scan_line) begin
                 front_slot <= scan_line_slot;
-                if (lb_rd_slot_ready[scan_line_slot]) begin
+                if (renderer_video_enable && lb_rd_slot_ready[scan_line_slot]) begin
                     front_valid <= 1'b1;
                 end else begin
                     front_valid <= 1'b0;
