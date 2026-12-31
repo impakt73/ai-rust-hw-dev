@@ -151,3 +151,8 @@ test = false
 name = "test_gfx2d_framebuffer_image"
 path = "src/test_gfx2d_framebuffer_image.rs"
 test = false
+
+[[bin]]
+name = "test_gfx2d_tile_map_image"
+path = "src/test_gfx2d_tile_map_image.rs"
+test = false
