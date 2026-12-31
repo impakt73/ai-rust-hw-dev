@@ -28,7 +28,6 @@ module tile_index_pipe #(
     parameter int unsigned TILE_COLUMNS = 128,
     parameter int unsigned TILE_ROWS = 64,
     parameter int unsigned MEM_READ_LATENCY = 2,
-    parameter int unsigned FONT_READ_LATENCY = MEM_READ_LATENCY,
     parameter int unsigned SIDEBAND_WIDTH = 1
 ) (
     input wire logic clk,
@@ -76,7 +75,7 @@ module tile_index_pipe #(
     localparam int unsigned CHARMAP_ADDR_WIDTH = (CHARMAP_DEPTH <= 1) ? 1 : $clog2(CHARMAP_DEPTH);
     // Two pre-memory register stages plus char-map and font memory lookups.
     localparam int unsigned LOOKUP_LATENCY =
-        2 + MEM_READ_LATENCY + FONT_READ_LATENCY;
+        2 + (2 * MEM_READ_LATENCY);
 
     // Stage 0: accepted request scroll coordinates
     logic                         s0_valid;
@@ -103,7 +102,7 @@ module tile_index_pipe #(
     logic [MEM_READ_LATENCY-1:0] char_valid_delay;
     logic [CHAR_GLYPH_DELAY_WIDTH-1:0] char_glyph_delay;
     logic [CHAR_GLYPH_DELAY_WIDTH-1:0] char_glyph_delay_next;
-    logic [FONT_READ_LATENCY-1:0] font_valid_delay;
+    logic [MEM_READ_LATENCY-1:0] font_valid_delay;
     logic char_rvalid;
     logic font_rvalid;
     logic [FONT_GLYPH_OFFSET_WIDTH-1:0] char_glyph_aligned;
@@ -132,9 +131,6 @@ module tile_index_pipe #(
         end
         if (MEM_READ_LATENCY == 0) begin
             $fatal(1, "tile_index_pipe: MEM_READ_LATENCY must be >= 1");
-        end
-        if (FONT_READ_LATENCY == 0) begin
-            $fatal(1, "tile_index_pipe: FONT_READ_LATENCY must be >= 1");
         end
         if (SIDEBAND_WIDTH == 0) begin
             $fatal(1, "tile_index_pipe: SIDEBAND_WIDTH must be >= 1");
@@ -194,7 +190,7 @@ module tile_index_pipe #(
             end
 
             font_valid_delay[0] <= char_rvalid;
-            for (int i = 1; i < FONT_READ_LATENCY; i++) begin
+            for (int i = 1; i < MEM_READ_LATENCY; i++) begin
                 font_valid_delay[i] <= font_valid_delay[i-1];
             end
 
@@ -212,7 +208,7 @@ module tile_index_pipe #(
         char_glyph_delay[CHAR_GLYPH_DELAY_WIDTH-1:CHAR_GLYPH_DELAY_WIDTH-FONT_GLYPH_OFFSET_WIDTH];
 
     assign font_mem_addr = {char_mem_rdata, char_glyph_aligned};
-    assign font_rvalid = font_valid_delay[FONT_READ_LATENCY-1];
+    assign font_rvalid = font_valid_delay[MEM_READ_LATENCY-1];
 
     assign resp_valid = font_rvalid;
     assign resp_index = font_mem_rdata;

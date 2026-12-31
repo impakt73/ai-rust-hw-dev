@@ -296,8 +296,8 @@ module gfx2d_peripheral #(
     // -------------------------------------------------------------------------
 `ifndef SYNTHESIS
     initial begin
-        if (64'(CHARMAP_SPAN_BYTES) > 64'd4096) begin
-            $fatal(1, "gfx2d_peripheral char map exceeds 4 KiB decode block");
+        if (64'(CHARMAP_SPAN_BYTES) > 64'd1024) begin
+            $fatal(1, "gfx2d_peripheral char map exceeds 1 KiB per-layer decode window");
         end
         if (64'(PALETTE_SPAN_BYTES) > 64'd4096) begin
             $fatal(1, "gfx2d_peripheral palette exceeds 4 KiB decode block");

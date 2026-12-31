@@ -18,7 +18,9 @@
 //     dual-clock line buffer.
 //
 // MMIO map (decoded by offset[15:12]; registers use banked decode):
-//   0x0000-0x0FFF registers: offset[8:6] bank, offset[4:2] register index
+//   0x0000-0x0FFF registers: offset[8:6] bank, offset[4:2] register index;
+//     offset[5] and offset[11:9] are ignored, so registers alias every 32
+//     bytes within a bank and every 1 KiB across the register region
 //     bank 0 global:
 //       0x0000 FRAME_START         WO trigger (bit 0 = 1 starts a frame while idle)
 //       0x0004 FRAME_INDEX         RO completed frame count
@@ -33,8 +35,9 @@
 //   0x4000-0x7FFF shared FONT RAM (WO byte access only; 16 KiB, broadcast to all copies)
 //
 // Frame trigger semantics:
-//   - A valid trigger while idle latches the scroll values, framebuffer base,
-//     and stride, clears ERROR/DONE, sets BUSY, and starts one frame.
+//   - A valid trigger while idle latches all per-layer SCROLL_X/SCROLL_Y
+//     values, LAYER_ENABLE, framebuffer base, and stride, clears ERROR/DONE,
+//     sets BUSY, and starts one frame.
 //   - An invalid trigger while idle (unaligned base/stride or
 //     stride < ACTIVE_WIDTH * 4) leaves BUSY low and sets sticky ERROR.
 //   - Triggers and other FRAME_START writes while BUSY are ignored.
@@ -123,8 +126,8 @@ module gfx2d_framebuffer_peripheral #(
     // -------------------------------------------------------------------------
 `ifndef SYNTHESIS
     initial begin
-        if (64'(CHARMAP_SPAN_BYTES) > 64'd4096) begin
-            $fatal(1, "gfx2d_framebuffer_peripheral char map exceeds 4 KiB decode block");
+        if (64'(CHARMAP_SPAN_BYTES) > 64'd1024) begin
+            $fatal(1, "gfx2d_framebuffer_peripheral char map exceeds 1 KiB per-layer decode window");
         end
         if (64'(PALETTE_SPAN_BYTES) > 64'd4096) begin
             $fatal(1, "gfx2d_framebuffer_peripheral palette exceeds 4 KiB decode block");

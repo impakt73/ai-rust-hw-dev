@@ -128,9 +128,13 @@ stream. Fractional alpha blending is not supported.
 **Region 0 (`0x0000-0x0FFF`): registers**
 
 Registers use banked decode: `offset[8:6]` selects the bank and `offset[4:2]`
-selects the register within each 64-byte bank. All register accesses are
-aligned 32-bit words only; unsupported sizes/alignments are acknowledged and
-dropped. Unimplemented registers and banks 4+ read zero and ignore writes.
+selects the register within each 64-byte bank. Bits `offset[5]` and `offset[11:9]`
+are ignored, so each register aliases every 32 bytes within its bank and register
+banks alias every 1 KiB across the 4 KiB register region (for example, `0x0020`
+aliases `CONTROL` and `0x0200` aliases bank 0). Software should use the canonical
+offsets below. All register accesses are aligned 32-bit words only; unsupported
+sizes/alignments are acknowledged and dropped. Unimplemented registers and
+banks 4+ read zero and ignore writes.
 
 | Offset | Register | Variant | Access | Description |
 |--------|----------|---------|--------|-------------|
@@ -162,10 +166,12 @@ dropped. Unimplemented registers and banks 4+ read zero and ignore writes.
 
 - **Size:** 32 KiB window (`0x30000000 - 0x30007FFF`) in the default 32x32-tile configuration.
 - **Decode:** Regions are selected by `offset[15:12]`. Registers use
-  `offset[8:6]`/`offset[4:2]` bank/index slices. `CHAR_MAP` uses
+  `offset[8:6]`/`offset[4:2]` bank/index slices; `offset[5]` and `offset[11:9]`
+  are ignored, producing the aliases noted above. `CHAR_MAP` uses
   `offset[11:10]` as the layer select (0/1/2, 3 reserved) and `offset[9:0]` as
-  the tile address. `PALETTE` aliases within its 4 KiB decode block and `FONT`
-  occupies the full 16 KiB block.
+  the tile address. Each layer has a fixed 1 KiB window, so
+  `TILE_COLUMNS * TILE_ROWS` must be <= 1024. `PALETTE` aliases within its
+  4 KiB decode block and `FONT` occupies the full 16 KiB block.
 - **Access sizes:** Registers and `PALETTE` accept aligned word accesses only;
   `CHAR_MAP` and `FONT` accept byte accesses only. Unsupported sizes/alignments
   are acknowledged and dropped. RAM windows are write-only; reads return zero.
@@ -305,7 +311,8 @@ display variant; see the register and RAM tables above.
   `PALETTE RAM` accept aligned word accesses only; `CHAR_MAP RAM` and `FONT RAM`
   accept byte accesses only. Unsupported sizes/alignments are acknowledged and
   dropped. RAM windows are write-only and reads return zero; palette writes
-  ignore `wdata[31:24]`.
+  ignore `wdata[31:24]`. Register aliasing matches the display variant
+  (`offset[5]` and `offset[11:9]` are ignored; use the canonical offsets).
 - **RAM write window:** `CHAR_MAP`, `FONT`, and `PALETTE` writes are accepted
   only while `STATUS.BUSY` is 0 (no frame in progress and the line/writer path
   is drained). Writes attempted while BUSY are acknowledged and dropped without

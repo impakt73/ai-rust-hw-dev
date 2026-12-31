@@ -472,6 +472,61 @@ impl<'a> Harness<'a> {
         self.write_access_with_size(addr, wdata, MEM_SIZE_WORD);
     }
 
+    fn write_access_with_size_and_trigger_now(&mut self, addr: u32, wdata: u32, size: u8) {
+        self.dut.mem_a_addr = addr;
+        self.dut.mem_a_wdata = wdata;
+        self.dut.mem_a_we = 1;
+        self.dut.mem_a_size = size;
+        self.dut.mem_a_valid = 1;
+        self.dut.eval();
+        assert_eq!(
+            self.dut.mem_a_ready, 1,
+            "expected final RAM write to be accepted"
+        );
+        self.tick();
+
+        // Present FRAME_START immediately without waiting for the RAM write
+        // response, then drain both write responses.
+        self.dut.mem_a_addr = GFX2D_FRAME_START_ADDR;
+        self.dut.mem_a_wdata = GFX2D_FRAMEBUFFER_START_TRIGGER;
+        self.dut.mem_a_we = 1;
+        self.dut.mem_a_size = MEM_SIZE_WORD;
+        self.dut.mem_a_valid = 1;
+        let mut trigger_accepted = false;
+        let mut responses_consumed = 0u32;
+        for _ in 0..ACCESS_TIMEOUT_TICKS {
+            self.dut.mem_d_ready = u8::from(self.dut.mem_d_valid != 0);
+            self.dut.eval();
+            let trigger_will_accept = !trigger_accepted && self.dut.mem_a_ready != 0;
+            let response_will_consume = self.dut.mem_d_valid != 0 && self.dut.mem_d_ready != 0;
+            self.tick();
+            if trigger_will_accept {
+                trigger_accepted = true;
+                self.dut.mem_a_valid = 0;
+                self.dut.mem_a_we = 0;
+                self.dut.eval();
+            }
+            if response_will_consume {
+                responses_consumed += 1;
+            }
+            if trigger_accepted && responses_consumed == 2 {
+                break;
+            }
+        }
+        self.dut.mem_a_valid = 0;
+        self.dut.mem_a_we = 0;
+        self.dut.mem_d_ready = 0;
+        self.dut.eval();
+        assert!(
+            trigger_accepted,
+            "timed out presenting FRAME_START immediately after RAM write"
+        );
+        assert_eq!(
+            responses_consumed, 2,
+            "expected responses for both the RAM write and FRAME_START"
+        );
+    }
+
     fn read_access_with_size(&mut self, addr: u32, size: u8) -> u32 {
         self.dut.mem_a_addr = addr;
         self.dut.mem_a_wdata = 0;
@@ -1345,12 +1400,11 @@ fn test_gfx2d_framebuffer_ram_writes_immediately_before_trigger_are_visible() {
 
         let replacement_color = 0x000F_0F0F;
         // Replace glyph 5 with solid palette index 1, remap tile 0 to glyph 5,
-        // and change palette entry 1, then trigger immediately after the last
-        // RAM write.
+        // and change palette entry 1, then present FRAME_START immediately
+        // after the final RAM write without waiting for its response.
         h.write_font_glyph(5, |_col, _row| 1);
         h.write_access_with_size(GFX2D_CHAR_MAP_BASE_ADDR, 5, MEM_SIZE_BYTE);
-        h.write_access(palette_addr(1), replacement_color);
-        h.trigger_frame();
+        h.write_access_with_size_and_trigger_now(palette_addr(1), replacement_color, MEM_SIZE_WORD);
 
         let status = h.wait_for_frame_idle();
         assert_eq!(status & GFX2D_FRAMEBUFFER_STATUS_ERROR, 0);
