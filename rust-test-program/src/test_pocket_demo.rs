@@ -163,7 +163,6 @@ fn initialize_demo() -> DemoState {
     });
 
     write_u32(audiosys_mode_addr(), AUDIOSYS_MODE_FIFO);
-    write_u32(gfx2d_control_addr(), GFX2D_CONTROL_ENABLE);
 
     for index in 0..GFX2D_CHAR_MAP_SIZE {
         let x = index % TILE_COLUMNS;
@@ -186,6 +185,7 @@ fn initialize_demo() -> DemoState {
 
     write_u32(GFX2D_BASE + GFX2D_PALETTE_OFFSET, PALETTE_ORANGE);
     write_u32(GFX2D_BASE + GFX2D_PALETTE_OFFSET + 4, PALETTE_TEAL);
+    write_u32(gfx2d_control_addr(), GFX2D_CONTROL_ENABLE);
 
     DemoState {
         frame_index: read_u32(GFX2D_BASE + GFX2D_FRAME_INDEX_OFFSET),
