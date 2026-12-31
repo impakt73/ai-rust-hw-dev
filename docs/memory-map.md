@@ -176,15 +176,16 @@ banks 4+ read zero and ignore writes.
   `CHAR_MAP` and `FONT` accept byte accesses only. Unsupported sizes/alignments
   are acknowledged and dropped. RAM windows are write-only; reads return zero.
 - **RAM write window (display variant):** RAM writes are accepted only while
-  the renderer/scanout path is parked and idle: video must be disabled (the
-  disable has latched at a `vblank_start` boundary), no line request may be in
-  flight, and the render core, line buffer, and scanout scheduling state must
-  have drained. This prevents simultaneous read/write collisions in the
-  dual-port GFX2D RAMs. Writes attempted while video is enabled—or mid-frame
-  before a disable has parked the renderer—are acknowledged and dropped without
-  modifying RAM contents. Software should disable video, then write RAMs once
-  the renderer has parked (for example after waiting for the previously enabled
-  frame to finish), then re-enable video.
+  `CONTROL[0]` is 0 and the renderer/scanout path is parked and idle: for a
+  previously enabled frame, video disable must have latched at a `vblank_start`
+  boundary, no line request may be in flight, and the render core, line buffer,
+  and scanout scheduling state must have drained. This prevents simultaneous
+  read/write collisions in the dual-port GFX2D RAMs. Writes attempted while
+  `CONTROL[0]` is 1, or mid-frame before a disable has parked the renderer, are
+  acknowledged and dropped without modifying RAM contents. Software should
+  disable video, then write RAMs once the renderer has parked (for example after
+  waiting for the previously enabled frame to finish), then re-enable video.
+- **Palette write format:** writes ignore `wdata[31:24]`.
 - **Write staging:** CPU RAM writes are registered inside `gfx2d_core` / the
   font RAM copies before driving the BRAM write cones. A write commits on the
   synchronous RAM edge after the staging register captures it (roughly two

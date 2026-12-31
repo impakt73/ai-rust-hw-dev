@@ -402,12 +402,14 @@ module gfx2d_peripheral #(
         endcase
     end
 
-    // RAM writes are accepted only while the scanout/line-buffer path is parked
-    // and the render core is idle with no pending line request. This avoids
-    // same-address read/write collisions in the dual-port GFX2D memories; writes
-    // in the unsafe window are acknowledged and dropped.
+    // RAM writes are accepted only while CONTROL is disabled and the
+    // scanout/line-buffer path is parked with the render core idle and no
+    // pending line request. This avoids same-address read/write collisions in
+    // the dual-port GFX2D memories; writes in the unsafe window are
+    // acknowledged and dropped.
     assign ram_write_safe =
-        scanout_idle_render_sync && core_renderer_idle && !lb_wr_req_valid;
+        !video_enable_reg && scanout_idle_render_sync &&
+        core_renderer_idle && !lb_wr_req_valid;
 
     assign char_ram_wlayer = periph_addr_offset[11:10];
     assign char_ram_we =
@@ -785,7 +787,9 @@ module gfx2d_peripheral #(
     ff_sync #(
         .STAGES(BUS_CDC_SYNC_STAGES),
         .WIDTH(1),
-        .RESET_VALUE(1'b0)
+        // Reset state has video disabled and scanout idle, so the
+        // synchronized parked indication may start high.
+        .RESET_VALUE(1'b1)
     ) scanout_idle_sync (
         .clk(render_clk),
         .rst(render_rst),
