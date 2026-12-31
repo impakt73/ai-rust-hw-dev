@@ -11,7 +11,7 @@ module fpga_common_top #(
     parameter int RESET_CYCLES = 25_000_000,
     parameter int BAUD_RATE = 1_000_000,
     parameter int unsigned GFX2D_BASE_ADDR = 32'h3000_0000,
-    parameter int unsigned GFX2D_ADDR_SIZE = 32'h0000_6400,
+    parameter int unsigned GFX2D_ADDR_SIZE = 32'h0000_8000,
     parameter int unsigned SDRAM_BASE_ADDR = 32'h1000_0000,
     parameter int unsigned SDRAM_ADDR_SIZE = 32'h0400_0000,
     parameter int unsigned AUDIOSYS_BASE_ADDR = 32'h6000_0000,

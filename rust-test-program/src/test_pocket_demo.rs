@@ -16,12 +16,13 @@ use riscv_rt::{entry, external_interrupt};
 use riscv_shared::bus::gfx2d_control_addr;
 use riscv_shared::bus::{
     audiosys_fifo_pack_stereo_sample, audiosys_fifo_sample_addr, audiosys_fifo_space_addr,
-    audiosys_mode_addr, gamepad_state_addr, interrupt_ctrl_claim_addr,
-    interrupt_ctrl_complete_addr, interrupt_ctrl_enable_addr, AUDIOSYS_MODE_FIFO,
-    GAMEPAD_DPAD_DOWN, GAMEPAD_DPAD_LEFT, GAMEPAD_DPAD_RIGHT, GAMEPAD_DPAD_UP, GAMEPAD_TRIG_L,
-    GAMEPAD_TRIG_R, GFX2D_BASE, GFX2D_CHAR_MAP_OFFSET, GFX2D_CHAR_MAP_SIZE, GFX2D_CONTROL_ENABLE,
-    GFX2D_FONT_OFFSET, GFX2D_FRAME_INDEX_OFFSET, GFX2D_PALETTE_OFFSET, GFX2D_SCROLL_X_OFFSET,
-    GFX2D_SCROLL_Y_OFFSET, INTERRUPT_CTRL_SOURCE_AUDIOSYS_FIFO_LOW_WATER,
+    audiosys_mode_addr, gamepad_state_addr, gfx2d_layer_enable_addr, gfx2d_scroll_x_addr,
+    gfx2d_scroll_y_addr, interrupt_ctrl_claim_addr, interrupt_ctrl_complete_addr,
+    interrupt_ctrl_enable_addr, AUDIOSYS_MODE_FIFO, GAMEPAD_DPAD_DOWN, GAMEPAD_DPAD_LEFT,
+    GAMEPAD_DPAD_RIGHT, GAMEPAD_DPAD_UP, GAMEPAD_TRIG_L, GAMEPAD_TRIG_R, GFX2D_BASE,
+    GFX2D_CHAR_MAP_OFFSET, GFX2D_CHAR_MAP_SIZE, GFX2D_CONTROL_ENABLE, GFX2D_FONT_OFFSET,
+    GFX2D_FRAME_INDEX_OFFSET, GFX2D_LAYER_ENABLE_BACKGROUND, GFX2D_PALETTE_OFFSET,
+    INTERRUPT_CTRL_SOURCE_AUDIOSYS_FIFO_LOW_WATER,
 };
 use riscv_shared::generate_sine_sample;
 
@@ -185,12 +186,13 @@ fn initialize_demo() -> DemoState {
 
     write_u32(GFX2D_BASE + GFX2D_PALETTE_OFFSET, PALETTE_ORANGE);
     write_u32(GFX2D_BASE + GFX2D_PALETTE_OFFSET + 4, PALETTE_TEAL);
+    write_u32(gfx2d_layer_enable_addr(), GFX2D_LAYER_ENABLE_BACKGROUND);
     write_u32(gfx2d_control_addr(), GFX2D_CONTROL_ENABLE);
 
     DemoState {
         frame_index: read_u32(GFX2D_BASE + GFX2D_FRAME_INDEX_OFFSET),
-        scroll_x: read_u32(GFX2D_BASE + GFX2D_SCROLL_X_OFFSET),
-        scroll_y: read_u32(GFX2D_BASE + GFX2D_SCROLL_Y_OFFSET),
+        scroll_x: read_u32(gfx2d_scroll_x_addr(0)),
+        scroll_y: read_u32(gfx2d_scroll_y_addr(0)),
         frequency_div,
     }
 }
@@ -258,7 +260,7 @@ fn main() -> ! {
             AUDIO_FREQUENCY_DIV.borrow(cs).set(state.frequency_div);
         });
 
-        write_u32(GFX2D_BASE + GFX2D_SCROLL_X_OFFSET, state.scroll_x);
-        write_u32(GFX2D_BASE + GFX2D_SCROLL_Y_OFFSET, state.scroll_y);
+        write_u32(gfx2d_scroll_x_addr(0), state.scroll_x);
+        write_u32(gfx2d_scroll_y_addr(0), state.scroll_y);
     }
 }

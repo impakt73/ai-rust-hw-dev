@@ -45,6 +45,7 @@ module regfile (
     ) bank_a (
         .wclk(clk),
         .rclk(clk),
+        .wrst(1'b0),
         .we(we),
         .waddr({3'b000, rd_addr}),   // Zero-extend to 8 bits
         .wdata(rd_data),
@@ -61,6 +62,7 @@ module regfile (
     ) bank_b (
         .wclk(clk),
         .rclk(clk),
+        .wrst(1'b0),
         .we(we),
         .waddr({3'b000, rd_addr}),   // Zero-extend to 8 bits
         .wdata(rd_data),

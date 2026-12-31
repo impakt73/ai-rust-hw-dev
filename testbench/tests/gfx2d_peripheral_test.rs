@@ -1,12 +1,18 @@
 use riscv_core::AsDynamicVerilatedModel;
 use riscv_core::{create_gfx2d_peripheral_runtime, Gfx2dPeripheralTestWrapper};
-use riscv_shared::bus::{gfx2d_bus_master_addr, gfx2d_control_addr, GFX2D_CONTROL_ENABLE};
+use riscv_shared::bus::{
+    gfx2d_bus_master_addr, gfx2d_char_map_layer_addr, gfx2d_control_addr, gfx2d_frame_index_addr,
+    gfx2d_layer_enable_addr, gfx2d_scroll_x_addr, gfx2d_scroll_y_addr, GFX2D_CONTROL_ENABLE,
+    GFX2D_LAYER_ENABLE_BACKGROUND, GFX2D_LAYER_ENABLE_FOREGROUND, GFX2D_LAYER_ENABLE_RESET,
+    GFX2D_LAYER_ENABLE_UI,
+};
 
 const GFX2D_BASE_ADDR: u32 = 0x3000_0000;
-const GFX2D_SCROLL_X_ADDR: u32 = GFX2D_BASE_ADDR;
-const GFX2D_SCROLL_Y_ADDR: u32 = GFX2D_BASE_ADDR + 4;
+const GFX2D_SCROLL_X_ADDR: u32 = gfx2d_scroll_x_addr(0);
+const GFX2D_SCROLL_Y_ADDR: u32 = gfx2d_scroll_y_addr(0);
 const GFX2D_CONTROL_ADDR: u32 = gfx2d_control_addr();
-const GFX2D_FRAME_INDEX_ADDR: u32 = GFX2D_BASE_ADDR + 12;
+const GFX2D_FRAME_INDEX_ADDR: u32 = gfx2d_frame_index_addr();
+const GFX2D_LAYER_ENABLE_ADDR: u32 = gfx2d_layer_enable_addr();
 const GFX2D_BUS_MASTER_ADDR_ADDR: u32 = gfx2d_bus_master_addr();
 const GFX2D_CHAR_MAP_BASE_ADDR: u32 = GFX2D_BASE_ADDR + 0x1000;
 const GFX2D_FONT_BASE_ADDR: u32 = GFX2D_BASE_ADDR + 0x4000;
@@ -1440,6 +1446,323 @@ fn test_gfx2d_frame_index_advances_once_per_frame() {
             );
             previous_frame_index = current_frame_index;
         }
+    });
+}
+
+// ============================================================================
+// Multi-layer composition / layer register tests
+// ============================================================================
+
+const LAYER_COLORS: [u32; 4] = [0x0011_2233, 0x0044_5566, 0x0077_8899, 0x00AA_BBCC];
+
+struct LayerConfig {
+    layer_enable: u32,
+    scroll_x: [u8; 3],
+    scroll_y: [u8; 3],
+}
+
+impl LayerConfig {
+    fn all_enabled() -> Self {
+        Self {
+            layer_enable: 7,
+            scroll_x: [0, 1, 3],
+            scroll_y: [0, 2, 1],
+        }
+    }
+}
+
+fn multilayer_expected_pixel(config: &LayerConfig, x: u8, y: u8) -> u32 {
+    let scrolled = |layer: usize| -> (u8, u8) {
+        (
+            (x.wrapping_add(config.scroll_x[layer])) & GFX2D_SCROLL_X_WRAP_MASK,
+            (y.wrapping_add(config.scroll_y[layer])) & GFX2D_SCROLL_Y_WRAP_MASK,
+        )
+    };
+
+    let (bg_x, bg_y) = scrolled(0);
+    let bg_col = bg_x % 8;
+    let bg_row = bg_y % 8;
+    let bg_index = if ((bg_col + bg_row) & 1) != 0 { 1 } else { 0 };
+
+    let (fg_x, fg_y) = scrolled(1);
+    let fg_col = fg_x % 8;
+    let _fg_row = fg_y % 8;
+    let fg_index = if fg_col < 4 { 2 } else { 0 };
+
+    let (ui_x, ui_y) = scrolled(2);
+    let _ui_col = ui_x % 8;
+    let ui_row = ui_y % 8;
+    let ui_index = if ui_row < 4 { 3 } else { 0 };
+
+    let index: u8 = if ((config.layer_enable & GFX2D_LAYER_ENABLE_UI) != 0) && ui_index != 0 {
+        ui_index
+    } else if ((config.layer_enable & GFX2D_LAYER_ENABLE_FOREGROUND) != 0) && fg_index != 0 {
+        fg_index
+    } else if (config.layer_enable & GFX2D_LAYER_ENABLE_BACKGROUND) != 0 {
+        bg_index
+    } else {
+        0
+    };
+    LAYER_COLORS[usize::from(index)]
+}
+
+fn write_font_glyph(dut: &mut Gfx2dPeripheralTestWrapper, glyph: u8, pixel: impl Fn(u8, u8) -> u8) {
+    for row in 0..8u8 {
+        for col in 0..8u8 {
+            write_access_with_size(
+                dut,
+                font_addr(glyph, row, col),
+                u32::from(pixel(col, row)),
+                MEM_SIZE_BYTE,
+            );
+        }
+    }
+}
+
+fn write_layer_char_map(dut: &mut Gfx2dPeripheralTestWrapper, layer: u32, glyph: u8) {
+    for index in 0..4u32 {
+        write_access_with_size(
+            dut,
+            gfx2d_char_map_layer_addr(layer) + index,
+            u32::from(glyph),
+            MEM_SIZE_BYTE,
+        );
+    }
+}
+
+fn setup_multilayer_pattern(dut: &mut Gfx2dPeripheralTestWrapper) {
+    for (index, color) in LAYER_COLORS.iter().enumerate() {
+        write_access(dut, palette_addr(index as u8), *color | 0xFF00_0000);
+    }
+
+    // Glyph 0 (background): opaque checkerboard of palette indices 0 and 1.
+    write_font_glyph(
+        dut,
+        0,
+        |col, row| {
+            if ((col + row) & 1) != 0 {
+                1
+            } else {
+                0
+            }
+        },
+    );
+    // Glyph 2 (foreground): left half palette index 2, right half transparent (0).
+    write_font_glyph(dut, 2, |col, _row| if col < 4 { 2 } else { 0 });
+    // Glyph 3 (UI): top half palette index 3, bottom half transparent (0).
+    write_font_glyph(dut, 3, |_col, row| if row < 4 { 3 } else { 0 });
+
+    write_layer_char_map(dut, 0, 0);
+    write_layer_char_map(dut, 1, 2);
+    write_layer_char_map(dut, 2, 3);
+    // Layer-select 3 is reserved and must not alias the real layers.
+    for index in 0..4u32 {
+        write_access_with_size(dut, GFX2D_BASE_ADDR + 0x1C00 + index, 0x7F, MEM_SIZE_BYTE);
+    }
+
+    let config = LayerConfig::all_enabled();
+    for layer in 0..3usize {
+        write_access(
+            dut,
+            gfx2d_scroll_x_addr(layer as u32),
+            u32::from(config.scroll_x[layer]),
+        );
+        write_access(
+            dut,
+            gfx2d_scroll_y_addr(layer as u32),
+            u32::from(config.scroll_y[layer]),
+        );
+    }
+    write_access(dut, GFX2D_LAYER_ENABLE_ADDR, config.layer_enable);
+}
+
+fn verify_active_pixels_matching_from_current_frame<F: Fn(u8, u8) -> u32>(
+    dut: &mut Gfx2dPeripheralTestWrapper,
+    start_cycle_in_frame: usize,
+    active_pixels_to_check: usize,
+    expected: F,
+) {
+    let mut checked = 0usize;
+
+    for cycle_in_frame in start_cycle_in_frame..GFX2D_FRAME_CYCLES {
+        let row = cycle_in_frame / GFX2D_H_TOTAL;
+        let col = cycle_in_frame % GFX2D_H_TOTAL;
+
+        if row < usize::from(GFX2D_ACTIVE_HEIGHT) && col < usize::from(GFX2D_ACTIVE_WIDTH) {
+            assert_eq!(
+                dut.video_de, 1,
+                "expected active video while validating current frame"
+            );
+            assert_eq!(
+                dut.video_rgb,
+                expected(col as u8, row as u8),
+                "unexpected pixel during same-frame validation at ({col}, {row})"
+            );
+            checked += 1;
+            if checked == active_pixels_to_check {
+                return;
+            }
+        }
+
+        AlignedClock.tick(dut);
+    }
+
+    panic!(
+        "timed out validating {active_pixels_to_check} active pixels before frame end starting at cycle {start_cycle_in_frame}"
+    );
+}
+
+#[test]
+fn test_gfx2d_layer_registers_reset_and_banked_mmio_decode() {
+    with_gfx2d_dut!(|dut| {
+        reset(&mut dut);
+
+        assert_eq!(
+            read_access(&mut dut, GFX2D_LAYER_ENABLE_ADDR),
+            GFX2D_LAYER_ENABLE_RESET,
+            "LAYER_ENABLE must reset to background-only"
+        );
+        for layer in 0..3u32 {
+            assert_eq!(read_access(&mut dut, gfx2d_scroll_x_addr(layer)), 0);
+            assert_eq!(read_access(&mut dut, gfx2d_scroll_y_addr(layer)), 0);
+        }
+
+        let scroll_x_values = [0x1111_2222u32, 0x3333_4444, 0x5555_6666];
+        let scroll_y_values = [0x7777_8888u32, 0x9999_AAAA, 0xBBBB_CCCC];
+        for layer in 0..3u32 {
+            write_access(
+                &mut dut,
+                gfx2d_scroll_x_addr(layer),
+                scroll_x_values[layer as usize],
+            );
+            write_access(
+                &mut dut,
+                gfx2d_scroll_y_addr(layer),
+                scroll_y_values[layer as usize],
+            );
+        }
+        for layer in 0..3u32 {
+            assert_eq!(
+                read_access(&mut dut, gfx2d_scroll_x_addr(layer)),
+                scroll_x_values[layer as usize]
+            );
+            assert_eq!(
+                read_access(&mut dut, gfx2d_scroll_y_addr(layer)),
+                scroll_y_values[layer as usize]
+            );
+        }
+
+        write_access(&mut dut, GFX2D_LAYER_ENABLE_ADDR, u32::MAX);
+        assert_eq!(
+            read_access(&mut dut, GFX2D_LAYER_ENABLE_ADDR),
+            7,
+            "LAYER_ENABLE must mask reserved bits [31:3]"
+        );
+        write_access_with_size(&mut dut, GFX2D_LAYER_ENABLE_ADDR, 0, MEM_SIZE_HALFWORD);
+        assert_eq!(read_access(&mut dut, GFX2D_LAYER_ENABLE_ADDR), 7);
+        assert_eq!(
+            read_access_with_size(&mut dut, GFX2D_LAYER_ENABLE_ADDR, MEM_SIZE_BYTE),
+            0
+        );
+
+        // Display variant status/stride/reserved slots read zero and ignore writes.
+        for offset in [0x000Cu32, 0x0014, 0x0018, 0x001C, 0x0100, 0x0140, 0x0FC0] {
+            write_access(&mut dut, GFX2D_BASE_ADDR + offset, 0xDEAD_BEEF);
+            assert_eq!(
+                read_access(&mut dut, GFX2D_BASE_ADDR + offset),
+                0,
+                "reserved/unimplemented register at offset 0x{offset:04x} must read zero"
+            );
+        }
+    });
+}
+
+#[test]
+fn test_gfx2d_multilayer_composition_priority_transparency_and_disable() {
+    with_gfx2d_dut!(|dut| {
+        reset(&mut dut);
+        setup_multilayer_pattern(&mut dut);
+        set_video_enable(&mut dut, true);
+
+        let config = LayerConfig::all_enabled();
+        let pixels = capture_active_frame_pixels(&mut dut, 2);
+        assert_rendered_pixels(
+            &pixels,
+            |x, y| multilayer_expected_pixel(&config, x, y),
+            "all layers enabled",
+        );
+
+        let scenarios = [
+            (
+                3u32,
+                "background+foreground",
+                GFX2D_LAYER_ENABLE_BACKGROUND | GFX2D_LAYER_ENABLE_FOREGROUND,
+            ),
+            (1, "background only", GFX2D_LAYER_ENABLE_BACKGROUND),
+            (0, "all layers disabled", 0),
+            (
+                2,
+                "foreground only with transparent fallback",
+                GFX2D_LAYER_ENABLE_FOREGROUND,
+            ),
+        ];
+
+        for (mask, label, layer_enable) in scenarios {
+            write_access(&mut dut, GFX2D_LAYER_ENABLE_ADDR, layer_enable);
+            let frame_config = LayerConfig {
+                layer_enable: mask,
+                ..LayerConfig::all_enabled()
+            };
+            let pixels = capture_active_frame_pixels(&mut dut, 2);
+            assert_rendered_pixels(
+                &pixels,
+                |x, y| multilayer_expected_pixel(&frame_config, x, y),
+                label,
+            );
+        }
+    });
+}
+
+#[test]
+fn test_gfx2d_layer_config_writes_are_frame_latched() {
+    with_gfx2d_dut!(|dut| {
+        reset(&mut dut);
+        setup_multilayer_pattern(&mut dut);
+        set_video_enable(&mut dut, true);
+
+        let initial = LayerConfig::all_enabled();
+        let baseline = capture_active_frame_pixels(&mut dut, 2);
+        assert_rendered_pixels(
+            &baseline,
+            |x, y| multilayer_expected_pixel(&initial, x, y),
+            "frame latch baseline",
+        );
+
+        wait_for_active_frame_start(&mut dut, 1);
+        let elapsed_cycles = write_access(&mut dut, GFX2D_LAYER_ENABLE_ADDR, 3)
+            + write_access(&mut dut, gfx2d_scroll_x_addr(1), 5)
+            + write_access(&mut dut, gfx2d_scroll_y_addr(1), 6)
+            + write_access(&mut dut, gfx2d_scroll_x_addr(2), 7)
+            + write_access(&mut dut, gfx2d_scroll_y_addr(2), 8);
+
+        verify_active_pixels_matching_from_current_frame(
+            &mut dut,
+            elapsed_cycles % GFX2D_FRAME_CYCLES,
+            8,
+            |x, y| multilayer_expected_pixel(&initial, x, y),
+        );
+
+        let next = LayerConfig {
+            layer_enable: 3,
+            scroll_x: [0, 5, 7],
+            scroll_y: [0, 6, 8],
+        };
+        let pixels = capture_active_frame_pixels(&mut dut, 1);
+        assert_rendered_pixels(
+            &pixels,
+            |x, y| multilayer_expected_pixel(&next, x, y),
+            "frame after mid-frame layer config writes",
+        );
     });
 }
 

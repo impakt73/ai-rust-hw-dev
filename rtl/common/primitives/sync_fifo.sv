@@ -96,6 +96,7 @@ module sync_fifo #(
     ) u_mem (
         .wclk(clk),
         .rclk(clk),
+        .wrst(rst),
         .we(ram_write),
         .waddr(wr_ptr),
         .wdata(wdata),

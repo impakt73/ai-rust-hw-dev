@@ -1,6 +1,6 @@
 use riscv_core::{
-    create_tile_lookup_pipe_runtime, AsDynamicVerilatedModel, TileLookupPipeMemLatency1TestWrapper,
-    TileLookupPipeMemLatency3TestWrapper, TileLookupPipeTestWrapper,
+    create_tile_index_pipe_runtime, AsDynamicVerilatedModel, TileIndexPipeMemLatency1TestWrapper,
+    TileIndexPipeMemLatency3TestWrapper, TileIndexPipeTestWrapper,
 };
 
 const ACTIVE_WIDTH: u8 = 16;
@@ -18,11 +18,11 @@ const FONT_ROWS: [[u8; 8]; 5] = [
 
 struct StepOutcome {
     resp_valid: bool,
-    resp_rgb: u32,
+    resp_index: u8,
     resp_sideband: u8,
 }
 
-fn clock_cycle(dut: &mut TileLookupPipeTestWrapper) {
+fn clock_cycle(dut: &mut TileIndexPipeTestWrapper) {
     dut.clk = 0;
     dut.eval();
     dut.clk = 1;
@@ -31,7 +31,7 @@ fn clock_cycle(dut: &mut TileLookupPipeTestWrapper) {
     dut.eval();
 }
 
-fn reset_dut(dut: &mut TileLookupPipeTestWrapper) {
+fn reset_dut(dut: &mut TileIndexPipeTestWrapper) {
     dut.rst = 1;
     dut.req_valid = 0;
     dut.req_x = 0;
@@ -47,7 +47,7 @@ fn reset_dut(dut: &mut TileLookupPipeTestWrapper) {
     dut.eval();
 }
 
-fn step(dut: &mut TileLookupPipeTestWrapper, req: Option<(u8, u8, u8, u8)>) -> StepOutcome {
+fn step(dut: &mut TileIndexPipeTestWrapper, req: Option<(u8, u8, u8, u8)>) -> StepOutcome {
     match req {
         Some((x, y, scroll_x, scroll_y)) => {
             dut.req_valid = 1;
@@ -65,7 +65,7 @@ fn step(dut: &mut TileLookupPipeTestWrapper, req: Option<(u8, u8, u8, u8)>) -> S
     dut.eval();
 
     let resp_valid = dut.resp_valid != 0;
-    let resp_rgb = dut.resp_rgb;
+    let resp_index = dut.resp_index;
     let resp_sideband = dut.resp_sideband;
 
     dut.clk = 1;
@@ -75,36 +75,36 @@ fn step(dut: &mut TileLookupPipeTestWrapper, req: Option<(u8, u8, u8, u8)>) -> S
 
     StepOutcome {
         resp_valid,
-        resp_rgb,
+        resp_index,
         resp_sideband,
     }
 }
 
-fn expected_pixel(x: u8, y: u8) -> u32 {
+fn expected_index(x: u8, y: u8) -> u8 {
     let tile_x = usize::from(x / 8);
     let tile_y = usize::from(y / 8);
     let glyph = usize::from(CHAR_MAP[(tile_y * 2) + tile_x]);
     let glyph_row = FONT_ROWS[glyph][usize::from(y % 8)];
     if ((glyph_row >> (7 - (x % 8))) & 1) != 0 {
-        0xFF_FF_FF
+        0xFF
     } else {
-        0x00_00_00
+        0x00
     }
 }
 
-fn expected_scrolled_pixel(x: u8, y: u8, scroll_x: u8, scroll_y: u8) -> u32 {
-    expected_pixel(
+fn expected_scrolled_index(x: u8, y: u8, scroll_x: u8, scroll_y: u8) -> u8 {
+    expected_index(
         (x.wrapping_add(scroll_x)) & SCROLL_X_MASK,
         (y.wrapping_add(scroll_y)) & SCROLL_Y_MASK,
     )
 }
 
-fn stream_requests(dut: &mut TileLookupPipeTestWrapper, requests: &[(u8, u8, u8, u8)]) -> Vec<u32> {
+fn stream_requests(dut: &mut TileIndexPipeTestWrapper, requests: &[(u8, u8, u8, u8)]) -> Vec<u8> {
     let mut responses = Vec::with_capacity(requests.len());
     for &(x, y, sx, sy) in requests {
         let outcome = step(dut, Some((x, y, sx, sy)));
         if outcome.resp_valid {
-            responses.push(outcome.resp_rgb);
+            responses.push(outcome.resp_index);
         }
     }
     for _ in 0..(requests.len() + 64) {
@@ -113,7 +113,7 @@ fn stream_requests(dut: &mut TileLookupPipeTestWrapper, requests: &[(u8, u8, u8,
         }
         let outcome = step(dut, None);
         if outcome.resp_valid {
-            responses.push(outcome.resp_rgb);
+            responses.push(outcome.resp_index);
         }
     }
     assert_eq!(
@@ -125,12 +125,12 @@ fn stream_requests(dut: &mut TileLookupPipeTestWrapper, requests: &[(u8, u8, u8,
 }
 
 #[test]
-fn test_tile_lookup_pipe_single_request_one_cycle_valid() {
+fn test_tile_index_pipe_single_request_one_cycle_valid() {
     let runtime =
-        create_tile_lookup_pipe_runtime().expect("Failed to create tile_lookup_pipe runtime");
+        create_tile_index_pipe_runtime().expect("Failed to create tile_index_pipe runtime");
     let mut dut = runtime
-        .create_model_simple::<TileLookupPipeTestWrapper>()
-        .expect("Failed to create tile_lookup_pipe model");
+        .create_model_simple::<TileIndexPipeTestWrapper>()
+        .expect("Failed to create tile_index_pipe model");
     reset_dut(&mut dut);
 
     let outcome = step(&mut dut, Some((3, 4, 0, 0)));
@@ -141,24 +141,24 @@ fn test_tile_lookup_pipe_single_request_one_cycle_valid() {
     for _ in 0..32 {
         let outcome = step(&mut dut, None);
         if outcome.resp_valid {
-            responses.push(outcome.resp_rgb);
+            responses.push(outcome.resp_index);
         }
     }
 
     assert_eq!(
         responses,
-        vec![expected_scrolled_pixel(3, 4, 0, 0)],
+        vec![expected_scrolled_index(3, 4, 0, 0)],
         "exactly one correct response must be produced for one accepted request"
     );
 }
 
 #[test]
-fn test_tile_lookup_pipe_back_to_back_full_throughput() {
+fn test_tile_index_pipe_back_to_back_full_throughput() {
     let runtime =
-        create_tile_lookup_pipe_runtime().expect("Failed to create tile_lookup_pipe runtime");
+        create_tile_index_pipe_runtime().expect("Failed to create tile_index_pipe runtime");
     let mut dut = runtime
-        .create_model_simple::<TileLookupPipeTestWrapper>()
-        .expect("Failed to create tile_lookup_pipe model");
+        .create_model_simple::<TileIndexPipeTestWrapper>()
+        .expect("Failed to create tile_index_pipe model");
     reset_dut(&mut dut);
 
     let requests: Vec<(u8, u8, u8, u8)> = (0u8..16)
@@ -171,9 +171,9 @@ fn test_tile_lookup_pipe_back_to_back_full_throughput() {
             )
         })
         .collect();
-    let expected: Vec<u32> = requests
+    let expected: Vec<u8> = requests
         .iter()
-        .map(|&(x, y, sx, sy)| expected_scrolled_pixel(x, y, sx, sy))
+        .map(|&(x, y, sx, sy)| expected_scrolled_index(x, y, sx, sy))
         .collect();
 
     let mut responses = Vec::new();
@@ -183,7 +183,7 @@ fn test_tile_lookup_pipe_back_to_back_full_throughput() {
         let request = requests.get(cycle).copied();
         let outcome = step(&mut dut, request);
         if outcome.resp_valid {
-            responses.push(outcome.resp_rgb);
+            responses.push(outcome.resp_index);
             response_cycles.push(cycle);
         }
         if cycle >= requests.len() && responses.len() == requests.len() {
@@ -205,12 +205,12 @@ fn test_tile_lookup_pipe_back_to_back_full_throughput() {
 }
 
 #[test]
-fn test_tile_lookup_pipe_request_gaps_preserve_order() {
+fn test_tile_index_pipe_request_gaps_preserve_order() {
     let runtime =
-        create_tile_lookup_pipe_runtime().expect("Failed to create tile_lookup_pipe runtime");
+        create_tile_index_pipe_runtime().expect("Failed to create tile_index_pipe runtime");
     let mut dut = runtime
-        .create_model_simple::<TileLookupPipeTestWrapper>()
-        .expect("Failed to create tile_lookup_pipe model");
+        .create_model_simple::<TileIndexPipeTestWrapper>()
+        .expect("Failed to create tile_index_pipe model");
     reset_dut(&mut dut);
 
     let requests = [
@@ -221,21 +221,21 @@ fn test_tile_lookup_pipe_request_gaps_preserve_order() {
         (7u8, 7u8, 14u8, 3u8),
     ];
     let gaps = [0usize, 2, 1, 3, 0];
-    let expected: Vec<u32> = requests
+    let expected: Vec<u8> = requests
         .iter()
-        .map(|&(x, y, sx, sy)| expected_scrolled_pixel(x, y, sx, sy))
+        .map(|&(x, y, sx, sy)| expected_scrolled_index(x, y, sx, sy))
         .collect();
 
     let mut responses = Vec::new();
     for (index, request) in requests.iter().enumerate() {
         let outcome = step(&mut dut, Some(*request));
         if outcome.resp_valid {
-            responses.push(outcome.resp_rgb);
+            responses.push(outcome.resp_index);
         }
         for _ in 0..gaps[index] {
             let outcome = step(&mut dut, None);
             if outcome.resp_valid {
-                responses.push(outcome.resp_rgb);
+                responses.push(outcome.resp_index);
             }
         }
     }
@@ -246,7 +246,7 @@ fn test_tile_lookup_pipe_request_gaps_preserve_order() {
         }
         let outcome = step(&mut dut, None);
         if outcome.resp_valid {
-            responses.push(outcome.resp_rgb);
+            responses.push(outcome.resp_index);
         }
     }
 
@@ -264,12 +264,12 @@ fn test_tile_lookup_pipe_request_gaps_preserve_order() {
 }
 
 #[test]
-fn test_tile_lookup_pipe_all_coordinates_and_per_request_scroll_wrap() {
+fn test_tile_index_pipe_all_coordinates_and_per_request_scroll_wrap() {
     let runtime =
-        create_tile_lookup_pipe_runtime().expect("Failed to create tile_lookup_pipe runtime");
+        create_tile_index_pipe_runtime().expect("Failed to create tile_index_pipe runtime");
     let mut dut = runtime
-        .create_model_simple::<TileLookupPipeTestWrapper>()
-        .expect("Failed to create tile_lookup_pipe model");
+        .create_model_simple::<TileIndexPipeTestWrapper>()
+        .expect("Failed to create tile_index_pipe model");
     reset_dut(&mut dut);
 
     let mut requests = Vec::new();
@@ -279,7 +279,7 @@ fn test_tile_lookup_pipe_all_coordinates_and_per_request_scroll_wrap() {
             let scroll_x = (x.wrapping_mul(3)).wrapping_add(1) & SCROLL_X_MASK;
             let scroll_y = (y.wrapping_mul(5)).wrapping_add(7) & SCROLL_Y_MASK;
             requests.push((x, y, scroll_x, scroll_y));
-            expected.push(expected_scrolled_pixel(x, y, scroll_x, scroll_y));
+            expected.push(expected_scrolled_index(x, y, scroll_x, scroll_y));
         }
     }
 
@@ -291,12 +291,12 @@ fn test_tile_lookup_pipe_all_coordinates_and_per_request_scroll_wrap() {
 }
 
 #[test]
-fn test_tile_lookup_pipe_sideband_tracks_full_pipeline_latency() {
+fn test_tile_index_pipe_sideband_tracks_full_pipeline_latency() {
     let runtime =
-        create_tile_lookup_pipe_runtime().expect("Failed to create tile_lookup_pipe runtime");
+        create_tile_index_pipe_runtime().expect("Failed to create tile_index_pipe runtime");
     let mut dut = runtime
-        .create_model_simple::<TileLookupPipeTestWrapper>()
-        .expect("Failed to create tile_lookup_pipe model");
+        .create_model_simple::<TileIndexPipeTestWrapper>()
+        .expect("Failed to create tile_index_pipe model");
     reset_dut(&mut dut);
 
     let total_cycles = 64usize;
@@ -354,23 +354,23 @@ fn test_tile_lookup_pipe_sideband_tracks_full_pipeline_latency() {
             let (x, y, scroll_x, scroll_y) =
                 requests[request_cycle].expect("response must correspond to an accepted request");
             assert_eq!(
-                outcome.resp_rgb,
-                expected_scrolled_pixel(x, y, scroll_x, scroll_y),
-                "pixel response and sideband must share the same latency at cycle {cycle}"
+                outcome.resp_index,
+                expected_scrolled_index(x, y, scroll_x, scroll_y),
+                "pixel index response and sideband must share the same latency at cycle {cycle}"
             );
         }
     }
 }
 
-macro_rules! test_tile_lookup_pipe_mem_latency {
+macro_rules! test_tile_index_pipe_mem_latency {
     ($test_name:ident, $wrapper:ty, $mem_read_latency:expr) => {
         #[test]
         fn $test_name() {
-            let runtime = create_tile_lookup_pipe_runtime()
-                .expect("Failed to create tile_lookup_pipe runtime");
+            let runtime = create_tile_index_pipe_runtime()
+                .expect("Failed to create tile_index_pipe runtime");
             let mut dut = runtime
                 .create_model_simple::<$wrapper>()
-                .expect("Failed to create tile_lookup_pipe model");
+                .expect("Failed to create tile_index_pipe model");
 
             dut.rst = 1;
             dut.req_valid = 0;
@@ -433,7 +433,7 @@ macro_rules! test_tile_lookup_pipe_mem_latency {
                 dut.eval();
                 let outcome = (
                     dut.resp_valid != 0,
-                    dut.resp_rgb,
+                    dut.resp_index,
                     dut.resp_sideband,
                 );
                 dut.clk = 1;
@@ -443,7 +443,7 @@ macro_rules! test_tile_lookup_pipe_mem_latency {
                 outcomes.push(outcome);
             }
 
-            let expected_latency = 2 + (3 * $mem_read_latency);
+            let expected_latency = 2 + (2 * $mem_read_latency);
             let first_response_cycle = outcomes
                 .iter()
                 .position(|&(resp_valid, _, _)| resp_valid)
@@ -454,9 +454,7 @@ macro_rules! test_tile_lookup_pipe_mem_latency {
                 $mem_read_latency, expected_latency
             );
 
-            for (cycle, &(resp_valid, resp_rgb, resp_sideband)) in
-                outcomes.iter().enumerate()
-            {
+            for (cycle, &(resp_valid, resp_index, resp_sideband)) in outcomes.iter().enumerate() {
                 let expected_sideband = if cycle < expected_latency {
                     0
                 } else {
@@ -478,9 +476,9 @@ macro_rules! test_tile_lookup_pipe_mem_latency {
                     let (x, y, scroll_x, scroll_y) = requests[request_cycle]
                         .expect("response must correspond to an accepted request");
                     assert_eq!(
-                        resp_rgb,
-                        expected_scrolled_pixel(x, y, scroll_x, scroll_y),
-                        "pixel response latency mismatch at cycle {cycle} for mem_read_latency={}",
+                        resp_index,
+                        expected_scrolled_index(x, y, scroll_x, scroll_y),
+                        "pixel index response latency mismatch at cycle {cycle} for mem_read_latency={}",
                         $mem_read_latency
                     );
                 }
@@ -489,24 +487,24 @@ macro_rules! test_tile_lookup_pipe_mem_latency {
     };
 }
 
-test_tile_lookup_pipe_mem_latency!(
-    test_tile_lookup_pipe_mem_read_latency_1,
-    TileLookupPipeMemLatency1TestWrapper,
+test_tile_index_pipe_mem_latency!(
+    test_tile_index_pipe_mem_read_latency_1,
+    TileIndexPipeMemLatency1TestWrapper,
     1
 );
-test_tile_lookup_pipe_mem_latency!(
-    test_tile_lookup_pipe_mem_read_latency_3,
-    TileLookupPipeMemLatency3TestWrapper,
+test_tile_index_pipe_mem_latency!(
+    test_tile_index_pipe_mem_read_latency_3,
+    TileIndexPipeMemLatency3TestWrapper,
     3
 );
 
 #[test]
-fn test_tile_lookup_pipe_reset_clears_in_flight_requests_and_responses() {
+fn test_tile_index_pipe_reset_clears_in_flight_requests_and_responses() {
     let runtime =
-        create_tile_lookup_pipe_runtime().expect("Failed to create tile_lookup_pipe runtime");
+        create_tile_index_pipe_runtime().expect("Failed to create tile_index_pipe runtime");
     let mut dut = runtime
-        .create_model_simple::<TileLookupPipeTestWrapper>()
-        .expect("Failed to create tile_lookup_pipe model");
+        .create_model_simple::<TileIndexPipeTestWrapper>()
+        .expect("Failed to create tile_index_pipe model");
     reset_dut(&mut dut);
 
     let requests = [
@@ -524,10 +522,12 @@ fn test_tile_lookup_pipe_reset_clears_in_flight_requests_and_responses() {
 
     reset_dut(&mut dut);
     assert_eq!(dut.resp_valid, 0, "reset must clear response valid state");
+    assert_eq!(dut.resp_sideband, 0, "reset must clear sideband state");
 
     for _ in 0..24 {
         let outcome = step(&mut dut, None);
         assert!(!outcome.resp_valid, "no stale response may survive reset");
+        assert_eq!(outcome.resp_sideband, 0, "sideband must stay cleared");
     }
 
     let fresh = (6u8, 10u8, 2u8, 14u8);
@@ -538,12 +538,12 @@ fn test_tile_lookup_pipe_reset_clears_in_flight_requests_and_responses() {
     for _ in 0..32 {
         let outcome = step(&mut dut, None);
         if outcome.resp_valid {
-            fresh_responses.push(outcome.resp_rgb);
+            fresh_responses.push(outcome.resp_index);
         }
     }
     assert_eq!(
         fresh_responses,
-        vec![expected_scrolled_pixel(fresh.0, fresh.1, fresh.2, fresh.3)],
+        vec![expected_scrolled_index(fresh.0, fresh.1, fresh.2, fresh.3)],
         "post-reset response must match the fresh request only"
     );
 }

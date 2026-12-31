@@ -342,22 +342,22 @@ pub struct VideoSyncWrapper;
 pub struct VideoSyncMinimalWrapper;
 
 #[verilog(
-    src = "../rtl/common/wrappers/tile_lookup_pipe_test_wrapper.sv",
-    name = "tile_lookup_pipe_test_wrapper"
+    src = "../rtl/common/wrappers/tile_index_pipe_test_wrapper.sv",
+    name = "tile_index_pipe_test_wrapper"
 )]
-pub struct TileLookupPipeTestWrapper;
+pub struct TileIndexPipeTestWrapper;
 
 #[verilog(
-    src = "../rtl/common/wrappers/tile_lookup_pipe_test_wrapper.sv",
-    name = "tile_lookup_pipe_mem_latency1_test_wrapper"
+    src = "../rtl/common/wrappers/tile_index_pipe_test_wrapper.sv",
+    name = "tile_index_pipe_mem_latency1_test_wrapper"
 )]
-pub struct TileLookupPipeMemLatency1TestWrapper;
+pub struct TileIndexPipeMemLatency1TestWrapper;
 
 #[verilog(
-    src = "../rtl/common/wrappers/tile_lookup_pipe_test_wrapper.sv",
-    name = "tile_lookup_pipe_mem_latency3_test_wrapper"
+    src = "../rtl/common/wrappers/tile_index_pipe_test_wrapper.sv",
+    name = "tile_index_pipe_mem_latency3_test_wrapper"
 )]
-pub struct TileLookupPipeMemLatency3TestWrapper;
+pub struct TileIndexPipeMemLatency3TestWrapper;
 
 #[verilog(
     src = "../rtl/common/wrappers/sys_led_controller_wrapper.sv",
@@ -450,7 +450,7 @@ pub fn create_cpu_runtime() -> Result<VerilatorRuntime, Box<dyn std::error::Erro
         "primitives/bus_cdc_bridge.sv",
         "primitives/skid_buffer.sv",
         "primitives/video_sync.sv",
-        "primitives/tile_lookup_pipe.sv",
+        "primitives/tile_index_pipe.sv",
         "primitives/video_line_buffer.sv",
         "primitives/sine_table.sv",
         "primitives/tone_generator.sv",
@@ -712,7 +712,7 @@ pub fn create_gfx2d_peripheral_runtime() -> Result<VerilatorRuntime, Box<dyn std
         "primitives/skid_buffer.sv",
         "memory/sync_dpram.sv",
         "primitives/video_sync.sv",
-        "primitives/tile_lookup_pipe.sv",
+        "primitives/tile_index_pipe.sv",
         "primitives/video_line_buffer.sv",
         "peripherals/gfx2d_core.sv",
         "peripherals/gfx2d_peripheral.sv",
@@ -728,7 +728,7 @@ pub fn create_gfx2d_framebuffer_peripheral_runtime(
         "primitives/bus_cdc_bridge.sv",
         "primitives/skid_buffer.sv",
         "memory/sync_dpram.sv",
-        "primitives/tile_lookup_pipe.sv",
+        "primitives/tile_index_pipe.sv",
         "primitives/video_line_buffer.sv",
         "peripherals/gfx2d_core.sv",
         "peripherals/gfx2d_framebuffer_peripheral.sv",
@@ -860,10 +860,10 @@ pub fn create_video_sync_runtime() -> Result<VerilatorRuntime, Box<dyn std::erro
     ])
 }
 
-pub fn create_tile_lookup_pipe_runtime() -> Result<VerilatorRuntime, Box<dyn std::error::Error>> {
+pub fn create_tile_index_pipe_runtime() -> Result<VerilatorRuntime, Box<dyn std::error::Error>> {
     create_runtime(&[
-        "primitives/tile_lookup_pipe.sv",
-        "wrappers/tile_lookup_pipe_test_wrapper.sv",
+        "primitives/tile_index_pipe.sv",
+        "wrappers/tile_index_pipe_test_wrapper.sv",
     ])
 }
 
