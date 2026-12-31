@@ -16,7 +16,13 @@
 module sync_dpram #(
     parameter int DATA_WIDTH = 32,
     parameter int ADDR_WIDTH = 8,  // 256 entries by default
-    parameter bit INIT_ZERO = 1'b0
+    parameter bit INIT_ZERO = 1'b0,
+    // Opt-in: mark same-cycle same-address read/write collisions as
+    // don't-care. This lets synthesis avoid read/write collision emulation
+    // logic on the read path. Only enable it when callers guarantee
+    // collisions cannot occur (or do not use read data from a colliding
+    // cycle). Default keeps the primitive's normal collision semantics.
+    parameter bit NO_RW_CHECK = 1'b0
 ) (
     input wire logic                    wclk,
     input wire logic                    rclk,
@@ -35,7 +41,7 @@ module sync_dpram #(
 
     // Memory array
     // Depth is 2^ADDR_WIDTH entries
-    (* ram_style = "block" *) logic [DATA_WIDTH-1:0] mem [0:DEPTH-1];
+    (* ram_style = "block", no_rw_check = NO_RW_CHECK *) logic [DATA_WIDTH-1:0] mem [0:DEPTH-1];
 
     generate
         if (INIT_ZERO) begin : gen_init_zero

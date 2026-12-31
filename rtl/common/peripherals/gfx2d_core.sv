@@ -221,7 +221,7 @@ module gfx2d_core #(
                 .TILE_COLUMNS(TILE_COLUMNS),
                 .TILE_ROWS(TILE_ROWS),
                 .MEM_READ_LATENCY(2),
-                .FONT_READ_LATENCY(3),
+                .FONT_READ_LATENCY(2),
                 .SIDEBAND_WIDTH(1)
             ) u_tile_index_pipe (
                 .clk(clk),
