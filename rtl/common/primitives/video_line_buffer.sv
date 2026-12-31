@@ -234,6 +234,7 @@ module video_line_buffer #(
     ) u_slot0_ram (
         .wclk(wclk),
         .rclk(rclk),
+        .wrst(wr_rst),
         .we(wr_do_write && (wr_slot == 1'b0)),
         .waddr(wr_addr),
         .wdata(wr_rgb),
@@ -247,6 +248,7 @@ module video_line_buffer #(
     ) u_slot1_ram (
         .wclk(wclk),
         .rclk(rclk),
+        .wrst(wr_rst),
         .we(wr_do_write && (wr_slot == 1'b1)),
         .waddr(wr_addr),
         .wdata(wr_rgb),

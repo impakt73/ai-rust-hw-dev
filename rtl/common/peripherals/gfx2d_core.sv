@@ -405,6 +405,7 @@ module gfx2d_core #(
             ) u_char_map_ram (
                 .wclk(clk),
                 .rclk(clk),
+                .wrst(rst),
                 .we(layer_char_ram_we),
                 .waddr(char_ram_waddr_q),
                 .wdata(char_ram_wdata_q),
@@ -414,12 +415,17 @@ module gfx2d_core #(
 
             // Font writes are broadcast to every physical copy so each layer
             // can read one glyph byte per cycle through its own lookup lane.
-            gfx2d_font_ram #(
+            // Each copy locally registers its write inputs to keep MMIO decode
+            // fanout off the replicated BRAM write cones.
+            sync_dpram #(
+                .DATA_WIDTH(8),
                 .ADDR_WIDTH(FONT_ADDR_WIDTH),
-                .DATA_WIDTH(8)
+                .NO_RW_CHECK(1'b1),
+                .REGISTER_WRITE_INPUTS(1'b1)
             ) u_font_ram (
-                .clk(clk),
-                .rst(rst),
+                .wclk(clk),
+                .rclk(clk),
+                .wrst(rst),
                 .we(font_ram_we),
                 .waddr(font_ram_waddr),
                 .wdata(font_ram_wdata),
@@ -435,6 +441,7 @@ module gfx2d_core #(
     ) u_palette_ram (
         .wclk(clk),
         .rclk(clk),
+        .wrst(rst),
         .we(palette_ram_we_q),
         .waddr(palette_ram_waddr_q),
         .wdata(palette_ram_wdata_q),

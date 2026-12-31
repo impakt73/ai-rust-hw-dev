@@ -156,6 +156,7 @@ module async_fifo #(
     ) u_mem (
         .wclk(wr_clk),
         .rclk(rd_clk),
+        .wrst(rst),
         .we(wr_do_write),
         .waddr(ram_waddr),
         .wdata(wdata),

@@ -187,12 +187,12 @@ banks 4+ read zero and ignore writes.
   waiting for the previously enabled frame to finish), then re-enable video.
 - **Palette write format:** writes ignore `wdata[31:24]`.
 - **Write staging:** CPU RAM writes are registered inside `gfx2d_core` / the
-  font RAM copies before driving the BRAM write cones. A write commits on the
-  synchronous RAM edge after the staging register captures it (roughly two
-  clock edges from the CPU-visible request) and is visible to any subsequently
-  started frame. The core does not accept a new line request while a staged RAM
-  write is pending, so an accepted write commits before another line begins
-  reading the memories.
+  font RAM write-input stage before driving the BRAM write cones. A write
+  commits on the synchronous RAM edge after the staging register captures it
+  (roughly two clock edges from the CPU-visible request) and is visible to any
+  subsequently started frame. The core does not accept a new line request while
+  a staged RAM write is pending, so an accepted write commits before another
+  line begins reading the memories.
 - **Layer composition:** Each layer has independent char-map content and
   independent `SCROLL_X`/`SCROLL_Y`, but shares the font and palette. Fixed
   priority is UI > Foreground > Background. Foreground/UI palette index 0 is

@@ -22,10 +22,19 @@ module sync_dpram #(
     // logic on the read path. Only enable it when callers guarantee
     // collisions cannot occur (or do not use read data from a colliding
     // cycle). Default keeps the primitive's normal collision semantics.
-    parameter bit NO_RW_CHECK = 1'b0
+    parameter bit NO_RW_CHECK = 1'b0,
+    // Opt-in: register the write port inputs (we, waddr, wdata) for one wclk
+    // before writing the memory. This localizes write-port fanout on
+    // replicated or high-fanout memories at the cost of one extra cycle of
+    // write latency. wrst clears only the staged write enable; payload
+    // registers are qualified by it and are intentionally not reset.
+    parameter bit REGISTER_WRITE_INPUTS = 1'b0
 ) (
     input wire logic                    wclk,
     input wire logic                    rclk,
+    // Synchronous active-high write-input-stage reset. Only used when
+    // REGISTER_WRITE_INPUTS is enabled; tie low when no write reset is needed.
+    input wire logic                    wrst,
     
     // Write port
     input wire logic                    we,
@@ -64,15 +73,39 @@ module sync_dpram #(
     endgenerate
 
     // Write port - synchronous write
-    always_ff @(posedge wclk) begin
-        if (we) begin
-            /* verilator lint_off WIDTHEXPAND */
-            /* verilator lint_off WIDTHTRUNC */
-            mem[waddr] <= wdata;
-            /* verilator lint_on WIDTHTRUNC */
-            /* verilator lint_on WIDTHEXPAND */
+    generate
+        if (REGISTER_WRITE_INPUTS) begin : gen_registered_write_inputs
+            logic                      we_q;
+            logic [ADDR_WIDTH-1:0]     waddr_q;
+            logic [DATA_WIDTH-1:0]     wdata_q;
+
+            always_ff @(posedge wclk) begin
+                if (wrst) begin
+                    we_q <= 1'b0;
+                end else begin
+                    we_q <= we;
+                    waddr_q <= waddr;
+                    wdata_q <= wdata;
+                end
+            end
+
+            always_ff @(posedge wclk) begin
+                if (we_q) begin
+                    mem[waddr_q] <= wdata_q;
+                end
+            end
+        end else begin : gen_direct_write_inputs
+            always_ff @(posedge wclk) begin
+                if (we) begin
+                    /* verilator lint_off WIDTHEXPAND */
+                    /* verilator lint_off WIDTHTRUNC */
+                    mem[waddr] <= wdata;
+                    /* verilator lint_on WIDTHTRUNC */
+                    /* verilator lint_on WIDTHEXPAND */
+                end
+            end
         end
-    end
+    endgenerate
 
     // Read port - synchronous read (required for BRAM inference)
     // Xilinx timing needs an extra internal pipeline register between the BRAM
