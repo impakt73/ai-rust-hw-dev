@@ -3,9 +3,11 @@
 // Designed to infer block RAM on FPGA targets.
 //
 // READ-DURING-WRITE BEHAVIOR:
-// - Read-first semantics are intentional for this module.
+// - Default read-first semantics are intentional for this module.
 // - When we=1 and waddr==raddr in the same clock edge, rdata captures the
 //   pre-write memory contents two cycles later.
+// - NO_RW_CHECK opts out of collision emulation for callers that guarantee
+//   same-cycle collision read data is unused.
 //
 // BOUNDS BEHAVIOUR:
 // - Write addresses >= DEPTH are silently ignored (write bounds check).
@@ -30,7 +32,8 @@
 //   eight iCE40 global buffers, wasting a scarce resource.
 module sram #(
     parameter int ADDR_WIDTH = 8,
-    parameter int DEPTH      = (1 << ADDR_WIDTH)
+    parameter int DEPTH      = (1 << ADDR_WIDTH),
+    parameter bit NO_RW_CHECK = 1'b0
 ) (
     input wire logic                  clk,
     input wire logic                  we,
@@ -41,10 +44,10 @@ module sram #(
     output logic [31:0]           rdata
 );
 
-    (* ram_style = "block" *) logic [7:0] mem0 [0:DEPTH-1];
-    (* ram_style = "block" *) logic [7:0] mem1 [0:DEPTH-1];
-    (* ram_style = "block" *) logic [7:0] mem2 [0:DEPTH-1];
-    (* ram_style = "block" *) logic [7:0] mem3 [0:DEPTH-1];
+    (* ram_style = "block", no_rw_check = NO_RW_CHECK *) logic [7:0] mem0 [0:DEPTH-1];
+    (* ram_style = "block", no_rw_check = NO_RW_CHECK *) logic [7:0] mem1 [0:DEPTH-1];
+    (* ram_style = "block", no_rw_check = NO_RW_CHECK *) logic [7:0] mem2 [0:DEPTH-1];
+    (* ram_style = "block", no_rw_check = NO_RW_CHECK *) logic [7:0] mem3 [0:DEPTH-1];
 
     logic [31:0] read_data_pipe;
 

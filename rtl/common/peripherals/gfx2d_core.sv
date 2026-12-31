@@ -399,9 +399,12 @@ module gfx2d_core #(
             assign layer_char_ram_we =
                 char_ram_we_q && (char_ram_wlayer_q == LAYER_SEL_WIDTH'(layer));
 
+            // All write ports are gated behind the renderer-idle safe window,
+            // so no active read can collide with a write.
             sync_dpram #(
                 .DATA_WIDTH(8),
-                .ADDR_WIDTH(CHARMAP_ADDR_WIDTH)
+                .ADDR_WIDTH(CHARMAP_ADDR_WIDTH),
+                .NO_RW_CHECK(1'b1)
             ) u_char_map_ram (
                 .wclk(clk),
                 .rclk(clk),
@@ -435,9 +438,11 @@ module gfx2d_core #(
         end
     endgenerate
 
+    // Palette writes use the same renderer-idle gating as the tile/font RAMs.
     sync_dpram #(
         .DATA_WIDTH(24),
-        .ADDR_WIDTH(PALETTE_ADDR_WIDTH)
+        .ADDR_WIDTH(PALETTE_ADDR_WIDTH),
+        .NO_RW_CHECK(1'b1)
     ) u_palette_ram (
         .wclk(clk),
         .rclk(clk),
