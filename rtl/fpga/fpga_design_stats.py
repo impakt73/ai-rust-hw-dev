@@ -22,13 +22,15 @@ if sys.version_info < MIN_PYTHON:
 
 TARGET_CONFIGS = {
     "ecp5_icepi_zero": {
-        "target_frequency_mhz": 50.0,
-        "preferred_clock_patterns": ["clk", "sys_clk"],
+        "target_frequency_mhz": 100.0,
+        "minimum_slack_ns": 1.0,
+        "preferred_clock_patterns": ["sys_clk", "clk"],
         "timing_sources": ["riscv_fpga_timing.rpt", "nextpnr.log"],
         "resource_sources": ["nextpnr.log", "yosys.log"],
     },
     "artix7_alchitry_au": {
         "target_frequency_mhz": 100.0,
+        "minimum_slack_ns": 0.0,
         "preferred_clock_patterns": ["clk_100mhz", "clk"],
         "timing_sources": ["riscv_fpga_timing.rpt", "riscv_fpga_timing_summary.rpt"],
         "resource_sources": ["riscv_fpga_utilization.rpt"],
@@ -138,6 +140,37 @@ def parse_nextpnr_clocks(text: str, source_file: str) -> List[Dict[str, Any]]:
                 "max_frequency_mhz": float(match.group(2)),
                 "status": match.group(3),
                 "target_frequency_mhz": float(match.group(4)),
+                "source_file": source_file,
+            }
+        )
+    if matches:
+        return matches
+
+    # nextpnr --report emits JSON with an "fmax" table keyed by clock name.
+    try:
+        report = json.loads(text)
+    except json.JSONDecodeError:
+        return []
+    fmax = report.get("fmax") if isinstance(report, dict) else None
+    if not isinstance(fmax, dict):
+        return []
+    for clock_name, entry in fmax.items():
+        if not isinstance(entry, dict):
+            continue
+        achieved = entry.get("achieved")
+        constraint = entry.get("constraint")
+        if achieved is None or constraint is None:
+            continue
+        max_frequency_mhz = float(achieved)
+        target_frequency_mhz = float(constraint)
+        matches.append(
+            {
+                "clock_name": str(clock_name),
+                "max_frequency_mhz": max_frequency_mhz,
+                "status": (
+                    "PASS" if max_frequency_mhz >= target_frequency_mhz else "FAIL"
+                ),
+                "target_frequency_mhz": target_frequency_mhz,
                 "source_file": source_file,
             }
         )
@@ -436,17 +469,39 @@ def collect_stats(target: str, build_dir: Path) -> Dict[str, Any]:
             f"Expected one of: {expected_resources}"
         )
 
-    target_frequency_mhz = timing.get(
-        "target_frequency_mhz", config["target_frequency_mhz"]
+    target_frequency_mhz = max(
+        timing.get("target_frequency_mhz", config["target_frequency_mhz"]),
+        config["target_frequency_mhz"],
     )
     max_frequency_mhz = timing["max_frequency_mhz"]
+    if "slack_ns" in timing:
+        slack_ns = float(timing["slack_ns"])
+    elif "wns_ns" in timing:
+        slack_ns = float(timing["wns_ns"])
+    elif max_frequency_mhz > 0.0:
+        slack_ns = (
+            1000.0 / target_frequency_mhz - 1000.0 / max_frequency_mhz
+        )
+    else:
+        slack_ns = float("-inf")
+    minimum_slack_ns = float(config.get("minimum_slack_ns", 0.0))
+    timing_status = (
+        "PASS"
+        if (
+            max_frequency_mhz >= target_frequency_mhz
+            and slack_ns >= minimum_slack_ns
+        )
+        else "FAIL"
+    )
 
     return {
         "target": target,
         "build_dir": str(build_dir),
         "target_frequency_mhz": target_frequency_mhz,
         "max_frequency_mhz": max_frequency_mhz,
-        "timing_status": "PASS" if max_frequency_mhz >= target_frequency_mhz else "FAIL",
+        "slack_ns": slack_ns,
+        "required_slack_ns": minimum_slack_ns,
+        "timing_status": timing_status,
         "timing_margin_mhz": max_frequency_mhz - target_frequency_mhz,
         "timing_margin_percent": (
             ((max_frequency_mhz - target_frequency_mhz) / target_frequency_mhz) * 100.0
@@ -470,7 +525,8 @@ def render_text(stats: Dict[str, Any]) -> str:
         (
             "Timing: "
             f"{stats['max_frequency_mhz']:.2f} MHz vs target {stats['target_frequency_mhz']:.2f} MHz "
-            f"({stats['timing_status']}, {stats['timing_margin_percent']:+.1f}%)"
+            f"({stats['timing_status']}, {stats['timing_margin_percent']:+.1f}%), "
+            f"slack {stats['slack_ns']:+.2f} ns vs required {stats['required_slack_ns']:.2f} ns"
         ),
         f"Timing source: {stats['timing']['source_file']} ({stats['timing']['clock_name']})",
     ]
@@ -514,6 +570,7 @@ def render_markdown(stats: Dict[str, Any]) -> str:
         f"| Max frequency | {stats['max_frequency_mhz']:.2f} MHz |",
         f"| Timing status | {stats['timing_status']} |",
         f"| Timing margin | {stats['timing_margin_mhz']:+.2f} MHz ({stats['timing_margin_percent']:+.1f}%) |",
+        f"| Timing slack | {stats['slack_ns']:+.2f} ns (required >= {stats['required_slack_ns']:.2f} ns) |",
         f"| Timing source | `{stats['timing']['source_file']}` ({stats['timing']['clock_name']}) |",
         "",
     ]

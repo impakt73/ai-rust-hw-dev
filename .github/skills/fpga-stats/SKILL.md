@@ -57,6 +57,7 @@ Generated artifacts:
 
 - **`ecp5_icepi_zero`**
   - Routed timing report: prefer `build/ecp5_icepi_zero/riscv_fpga_timing.rpt`; fall back to `build/ecp5_icepi_zero/nextpnr.log`
+  - Timing target: 100 MHz `sys_clk` with at least 1.0 ns post-route setup slack
   - Resource utilization: `build/ecp5_icepi_zero/nextpnr.log`
   - Synthesis cell counts: `build/ecp5_icepi_zero/yosys.log`
 
@@ -69,7 +70,7 @@ Generated artifacts:
 
 - Prefer `STATS_FORMAT=json` when answering with compact machine-readable data.
 - Prefer `STATS_FORMAT=text` when you need a short human-readable summary in the terminal.
-- When interpreting regressions, remember that this repo prioritizes maximizing achievable **Fmax** and timing headroom against the documented synthesis target, not implying a different higher required clock; prefer recommendations that add register stages or shorten combinational cones rather than preserving single-cycle logic at all costs.
+- When interpreting regressions, remember that this repo prioritizes maximizing achievable **Fmax** and timing headroom against the documented synthesis target; for `ecp5_icepi_zero`, the required floor is 100 MHz `sys_clk` with >= 1.0 ns setup slack. Prefer recommendations that add register stages or shorten combinational cones rather than preserving single-cycle logic at all costs.
 - Ready/valid-style handshake returns that cannot be registered without major architectural changes are an allowed exception; mention that constraint explicitly when it affects the Fmax trade-off.
 - If you already have up-to-date build artifacts and only need to reformat them, run this from `rtl/fpga`:
 
