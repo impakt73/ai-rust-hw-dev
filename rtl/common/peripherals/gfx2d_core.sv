@@ -70,7 +70,10 @@ module gfx2d_core #(
     output logic [((NUM_SLOTS <= 1) ? 1 : $clog2(NUM_SLOTS))-1:0] line_wr_slot,
     output logic [((ACTIVE_WIDTH <= 1) ? 1 : $clog2(ACTIVE_WIDTH))-1:0] line_wr_x,
     output logic [23:0]                        line_wr_rgb,
-    output logic                               line_wr_line_commit
+    output logic                               line_wr_line_commit,
+
+    // Renderer idle status (render_clk domain)
+    output logic                               renderer_idle
 );
 
     // -------------------------------------------------------------------------
@@ -133,6 +136,12 @@ module gfx2d_core #(
     logic [23:0] lookup_resp_rgb;
     logic lookup_resp_sideband_unused;
     logic resp_write;
+
+    // Renderer idle is the safe window for wrapper RAM writes: the line FSM
+    // is idle and no lookup response is pending. The wrappers gate RAM write
+    // enables with this status (plus scanout/busy state) to avoid same-address
+    // read/write collisions in the dual-port tile/font/palette memories.
+    assign renderer_idle = (renderer_state == ST_IDLE) && !lookup_resp_valid;
 
     // -------------------------------------------------------------------------
     // Renderer / line generation + tile_lookup_pipe

@@ -555,6 +555,37 @@ impl<'a> Harness<'a> {
         }
     }
 
+    fn assert_frame_matches_with(&self, base: u32, stride: u32, expected: impl Fn(u8, u8) -> u32) {
+        for y in 0..ACTIVE_HEIGHT {
+            for x in 0..ACTIVE_WIDTH {
+                let addr = base + u32::from(y) * stride + u32::from(x) * 4;
+                let got = self
+                    .memory
+                    .words
+                    .get(&addr)
+                    .copied()
+                    .unwrap_or_else(|| panic!("missing framebuffer word at 0x{addr:08x}"));
+                let expected = expected(x, y);
+                assert_eq!(
+                    got, expected,
+                    "unexpected framebuffer word at ({x}, {y}) addr=0x{addr:08x}"
+                );
+            }
+        }
+    }
+
+    fn write_font_glyph(&mut self, glyph: u8, pixel: impl Fn(u8, u8) -> u8) {
+        for row in 0..8u8 {
+            for col in 0..8u8 {
+                self.write_access_with_size(
+                    font_addr(glyph, row, col),
+                    u32::from(pixel(col, row)),
+                    MEM_SIZE_BYTE,
+                );
+            }
+        }
+    }
+
     fn assert_no_protocol_errors(&self) {
         assert!(
             self.memory.protocol_errors.is_empty(),
@@ -694,6 +725,85 @@ fn test_gfx2d_framebuffer_one_shot_busy_done_and_frame_index() {
         let log_len = h.memory.write_log.len();
         h.tick_n(128);
         assert_eq!(h.memory.write_log.len(), log_len);
+    });
+}
+
+#[test]
+fn test_gfx2d_framebuffer_ram_writes_while_busy_are_ignored_and_idle_writes_work() {
+    with_gfx2d_framebuffer_dut!(|dut| {
+        let mut h = Harness::new(dut, 3, 3, 103, 100, 0);
+        h.reset();
+        h.load_test_pattern();
+
+        let base = 0x1000_0000;
+        h.configure_frame(base, MIN_STRIDE, 0, 0);
+        h.set_force_a_stall(true);
+        h.trigger_frame();
+
+        // Hold the writer at its first bus transaction so BUSY stays asserted
+        // while MMIO remains responsive.
+        for _ in 0..256 {
+            if h.dut.master_mem_a_valid != 0 {
+                break;
+            }
+            h.tick();
+        }
+        assert_eq!(h.dut.master_mem_a_valid, 1);
+        assert_eq!(
+            h.read_access(GFX2D_STATUS_ADDR) & GFX2D_FRAMEBUFFER_STATUS_BUSY,
+            GFX2D_FRAMEBUFFER_STATUS_BUSY
+        );
+
+        // Valid RAM writes attempted while BUSY are acknowledged and dropped.
+        h.write_access(palette_addr(1), 0x0012_3456);
+        h.write_access_with_size(font_addr(2, 0, 0), 0, MEM_SIZE_BYTE);
+        h.write_access_with_size(GFX2D_CHAR_MAP_BASE_ADDR + 2, 0, MEM_SIZE_BYTE);
+        let status = h.read_access(GFX2D_STATUS_ADDR);
+        assert_eq!(
+            status & GFX2D_FRAMEBUFFER_STATUS_ERROR,
+            0,
+            "dropped RAM writes while BUSY must not set ERROR"
+        );
+        assert_eq!(
+            status & GFX2D_FRAMEBUFFER_STATUS_BUSY,
+            GFX2D_FRAMEBUFFER_STATUS_BUSY
+        );
+
+        h.set_force_a_stall(false);
+        let status = h.wait_for_frame_idle();
+        assert_eq!(status & GFX2D_FRAMEBUFFER_STATUS_ERROR, 0);
+        assert_eq!(
+            status & GFX2D_FRAMEBUFFER_STATUS_DONE,
+            GFX2D_FRAMEBUFFER_STATUS_DONE
+        );
+        assert_eq!(h.read_access(GFX2D_FRAME_INDEX_ADDR), 1);
+        h.assert_frame_matches(base, MIN_STRIDE, 0, 0);
+
+        // Once idle, the same writes are accepted and visible to the next frame.
+        let replacement_color = 0x000F_0F0F;
+        h.write_font_glyph(5, |_col, _row| 1);
+        h.write_access_with_size(GFX2D_CHAR_MAP_BASE_ADDR, 5, MEM_SIZE_BYTE);
+        h.write_access(palette_addr(1), replacement_color);
+        h.trigger_frame();
+        let status = h.wait_for_frame_idle();
+        assert_eq!(status & GFX2D_FRAMEBUFFER_STATUS_ERROR, 0);
+        assert_eq!(h.read_access(GFX2D_FRAME_INDEX_ADDR), 2);
+        h.assert_frame_matches_with(base, MIN_STRIDE, |x, y| {
+            if x < 8 && y < 8 {
+                replacement_color
+            } else {
+                let tile_x = usize::from(x / 8);
+                let tile_y = usize::from(y / 8);
+                let glyph = usize::from(CHAR_MAP[(tile_y * 2) + tile_x]);
+                let glyph_row = FONT_ROWS[glyph][usize::from(y % 8)];
+                if ((glyph_row >> (7 - (x % 8))) & 1) != 0 {
+                    replacement_color
+                } else {
+                    EXPECTED_PALETTE0
+                }
+            }
+        });
+        h.assert_no_protocol_errors();
     });
 }
 

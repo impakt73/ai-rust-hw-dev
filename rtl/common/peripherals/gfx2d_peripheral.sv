@@ -25,6 +25,12 @@
 // vblank_start). Subsequent lines in the frame use the latched values, so
 // mid-frame scroll writes take effect on the next frame.
 //
+// RAM write window: CHAR_MAP/FONT/PALETTE writes are accepted only while the
+// video-domain scanout/line-buffer state is parked (video disabled and latched,
+// no in-flight line request, line buffer drained) and the render core is idle
+// with no pending line request. Writes outside that window are acknowledged
+// and dropped to avoid read/write collisions in the dual-port GFX2D RAMs.
+//
 // A request is accepted even if its target slot is still owned by the scanout
 // domain; gfx2d_core then waits for wr_slot_writable[slot] before issuing
 // lookup requests or pixel writes. This avoids spurious line-buffer overflow
@@ -223,6 +229,10 @@ module gfx2d_peripheral #(
     logic [PALETTE_ADDR_WIDTH-1:0] palette_ram_waddr;
     logic [23:0] palette_ram_wdata;
     logic        palette_ram_we;
+    logic        scanout_idle_video;
+    logic        scanout_idle_render_sync;
+    logic        core_renderer_idle;
+    logic        ram_write_safe;
     logic        lb_wr_req_valid;
     logic        lb_wr_req_ready;
     logic        lb_wr_req_slot;
@@ -382,15 +392,28 @@ module gfx2d_peripheral #(
         endcase
     end
 
-    assign char_ram_we = periph_mem_a_handshake && periph_mem_a_we && periph_char_map_access;
+    // RAM writes are accepted only while the scanout/line-buffer path is parked
+    // and the render core is idle with no pending line request. This avoids
+    // same-address read/write collisions in the dual-port GFX2D memories; writes
+    // in the unsafe window are acknowledged and dropped.
+    assign ram_write_safe =
+        scanout_idle_render_sync && core_renderer_idle && !lb_wr_req_valid;
+
+    assign char_ram_we =
+        periph_mem_a_handshake && periph_mem_a_we && periph_char_map_access &&
+        ram_write_safe;
     assign char_ram_waddr = CHARMAP_ADDR_WIDTH'(periph_addr_offset[CHARMAP_ADDR_WIDTH-1:0]);
     assign char_ram_wdata = periph_mem_a_wdata[7:0];
 
-    assign font_ram_we = periph_mem_a_handshake && periph_mem_a_we && periph_font_access;
+    assign font_ram_we =
+        periph_mem_a_handshake && periph_mem_a_we && periph_font_access &&
+        ram_write_safe;
     assign font_ram_waddr = FONT_ADDR_WIDTH'(periph_addr_offset[FONT_ADDR_WIDTH-1:0]);
     assign font_ram_wdata = periph_mem_a_wdata[7:0];
 
-    assign palette_ram_we = periph_mem_a_handshake && periph_mem_a_we && periph_palette_access;
+    assign palette_ram_we =
+        periph_mem_a_handshake && periph_mem_a_we && periph_palette_access &&
+        ram_write_safe;
     assign palette_ram_waddr =
         PALETTE_ADDR_WIDTH'(periph_addr_offset[2 +: PALETTE_ADDR_WIDTH]);
     assign palette_ram_wdata = periph_mem_a_wdata[23:0];
@@ -650,7 +673,36 @@ module gfx2d_peripheral #(
         .line_wr_slot(lb_wr_slot),
         .line_wr_x(lb_wr_x),
         .line_wr_rgb(lb_wr_rgb),
-        .line_wr_line_commit(lb_wr_line_commit)
+        .line_wr_line_commit(lb_wr_line_commit),
+        .renderer_idle(core_renderer_idle)
+    );
+
+    // The scanout side is parked only after video disable has latched at a
+    // vblank boundary, no line requests remain in flight in the line-buffer
+    // handshake, and all scheduled/committed lines have drained out of the
+    // scanout bookkeeping. Synchronize that video-domain state into render_clk
+    // so RAM write enables are gated by an actual parking condition rather than
+    // CONTROL[0] alone (a mid-frame disable still has an active renderer).
+    assign scanout_idle_video =
+        !renderer_video_enable &&
+        (plan_remaining == '0) &&
+        (lines_in_use == 2'd0) &&
+        !front_valid &&
+        (discard_slot == 2'b00) &&
+        (slot_req_count[0] == 2'd0) &&
+        (slot_req_count[1] == 2'd0) &&
+        !lb_rd_req_valid &&
+        lb_rd_req_ready;
+
+    ff_sync #(
+        .STAGES(BUS_CDC_SYNC_STAGES),
+        .WIDTH(1),
+        .RESET_VALUE(1'b0)
+    ) scanout_idle_sync (
+        .clk(render_clk),
+        .rst(render_rst),
+        .din(scanout_idle_video),
+        .dout(scanout_idle_render_sync)
     );
 
     // Synchronize the CONTROL enable bit from the render/MMIO domain into the
@@ -708,10 +760,15 @@ module gfx2d_peripheral #(
         sync_hblank_start && active_scan_line && (lines_in_use != 2'd0);
     assign lines_in_use_after_release =
         {1'b0, lines_in_use} - (line_end_counted ? 3'd1 : 3'd0);
+    // A disabled frame issues no line-render requests, so gfx2d_core and the
+    // line buffer stay idle until the enable latches at a vblank boundary.
     assign allow_plan_req =
-        (plan_remaining != '0) && (lines_in_use_after_release < 3'd2);
+        renderer_video_enable &&
+        (plan_remaining != '0) &&
+        (lines_in_use_after_release < 3'd2);
 
-    assign lb_rd_req_valid = sync_vblank_start || allow_plan_req;
+    assign lb_rd_req_valid =
+        sync_vblank_start ? video_enable_sync_video : allow_plan_req;
     assign lb_rd_req_line_y = sync_vblank_start ? '0 : next_req_line_y;
     assign lb_rd_req_slot = sync_vblank_start ? 1'b0 : next_req_line_y[0];
     assign lb_req_fire = lb_rd_req_valid && lb_rd_req_ready;
@@ -722,7 +779,7 @@ module gfx2d_peripheral #(
         (sync_scan_x < H_COUNTER_WIDTH'(PREFETCH_START + VIDEO_ACTIVE_WIDTH));
     assign prefetch_x =
         ACTIVE_X_WIDTH'(sync_scan_x - H_COUNTER_WIDTH'(PREFETCH_START));
-    assign lb_rd_en = prefetch_window && front_valid;
+    assign lb_rd_en = renderer_video_enable && prefetch_window && front_valid;
     assign lb_rd_x = prefetch_x;
 
     assign release_front =
@@ -751,7 +808,11 @@ module gfx2d_peripheral #(
             slot_req_count[1] <= 2'd0;
         end else begin
             if (sync_vblank_start) begin
-                if (lb_req_fire) begin
+                if (!video_enable_sync_video) begin
+                    plan_remaining <= '0;
+                    next_req_line_y <= '0;
+                    lines_in_use <= 2'd0;
+                end else if (lb_req_fire) begin
                     plan_remaining <= LINE_COUNT_WIDTH'(VIDEO_ACTIVE_HEIGHT - 1);
                     next_req_line_y <= ACTIVE_Y_WIDTH'(1);
                     lines_in_use <= 2'd1;
@@ -787,7 +848,7 @@ module gfx2d_peripheral #(
 
             if (sync_line_start && active_scan_line) begin
                 front_slot <= scan_line_slot;
-                if (lb_rd_slot_ready[scan_line_slot]) begin
+                if (renderer_video_enable && lb_rd_slot_ready[scan_line_slot]) begin
                     front_valid <= 1'b1;
                 end else begin
                     front_valid <= 1'b0;
