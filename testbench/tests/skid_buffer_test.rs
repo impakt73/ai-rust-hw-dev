@@ -69,6 +69,37 @@ fn test_skid_buffer_basic_flow() {
 }
 
 #[test]
+fn test_skid_buffer_simultaneous_pop_push_replaces_head() {
+    let runtime = create_skid_buffer_runtime().expect("Failed to create skid_buffer runtime");
+    let mut dut = runtime
+        .create_model_simple::<SkidBufferWrapper>()
+        .expect("Failed to create skid_buffer model");
+
+    reset_dut(&mut dut);
+
+    dut.out_ready = 1;
+    dut.in_valid = 1;
+    dut.in_data = 0x11;
+    clock_cycle(&mut dut);
+
+    // Replacing the head on a simultaneous pop/push must not insert a bubble or
+    // divert the new beat into the skid slot.
+    dut.in_data = 0x22;
+    clock_cycle(&mut dut);
+    assert_eq!(dut.out_valid, 1, "output should remain valid");
+    assert_eq!(
+        dut.out_data, 0x22,
+        "new beat should replace the popped head"
+    );
+    assert_eq!(dut.in_ready, 1, "single-entry buffer should remain ready");
+
+    dut.in_valid = 0;
+    dut.out_ready = 1;
+    clock_cycle(&mut dut);
+    assert_eq!(dut.out_valid, 0, "buffer should drain after the second pop");
+}
+
+#[test]
 fn test_skid_buffer_two_entry_backpressure() {
     let runtime = create_skid_buffer_runtime().expect("Failed to create skid_buffer runtime");
     let mut dut = runtime
