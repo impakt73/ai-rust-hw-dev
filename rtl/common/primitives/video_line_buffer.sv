@@ -228,9 +228,14 @@ module video_line_buffer #(
     );
 
     // Two line-buffer slots, each a 24-bit x LINE_WIDTH dual-clock RAM.
+    // Slot ownership guarantees a slot is never written while the reader
+    // consumes data from that same slot; the unselected RAM's read output on
+    // a write cycle is discarded by rd_slot_pipe, so same-address collisions
+    // are don't-care.
     sync_dpram #(
         .DATA_WIDTH(24),
-        .ADDR_WIDTH(ADDR_WIDTH)
+        .ADDR_WIDTH(ADDR_WIDTH),
+        .NO_RW_CHECK(1'b1)
     ) u_slot0_ram (
         .wclk(wclk),
         .rclk(rclk),
@@ -244,7 +249,8 @@ module video_line_buffer #(
 
     sync_dpram #(
         .DATA_WIDTH(24),
-        .ADDR_WIDTH(ADDR_WIDTH)
+        .ADDR_WIDTH(ADDR_WIDTH),
+        .NO_RW_CHECK(1'b1)
     ) u_slot1_ram (
         .wclk(wclk),
         .rclk(rclk),

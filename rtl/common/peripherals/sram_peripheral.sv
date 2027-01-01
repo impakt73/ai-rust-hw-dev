@@ -224,9 +224,14 @@ module sram_peripheral (
     // ============================================================
     // SRAM Instantiation
     // ============================================================
+    // Write transactions drive read/write ports at the same address, but all
+    // write states ignore the read result (write responses return zero and
+    // reads only occur in states with sram_we deasserted). Collision read data
+    // is therefore unused and can be treated as don't-care in synthesis.
     sram #(
         .ADDR_WIDTH(ADDR_WIDTH),
-        .DEPTH(DEPTH_WORDS)
+        .DEPTH(DEPTH_WORDS),
+        .NO_RW_CHECK(1'b1)
     ) sram_inst (
         .clk(clk),
         .we(sram_we),

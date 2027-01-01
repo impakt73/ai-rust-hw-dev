@@ -39,9 +39,14 @@ module regfile (
     // ============================================================
     // Bank A - Provides rs1 read data
     // ============================================================
+    // The multi-cycle CPU only writes during S_WRITEBACK and does not consume
+    // regfile read data until S_REG_READ_WAIT several cycles later, so any
+    // same-cycle same-address read/write collision in S_WRITEBACK produces
+    // don't-care read data that is never captured.
     sync_dpram #(
         .DATA_WIDTH(32),
-        .ADDR_WIDTH(8)   // 256 entries (only 32 used, but helps BRAM inference)
+        .ADDR_WIDTH(8),  // 256 entries (only 32 used, but helps BRAM inference)
+        .NO_RW_CHECK(1'b1)
     ) bank_a (
         .wclk(clk),
         .rclk(clk),
@@ -58,7 +63,8 @@ module regfile (
     // ============================================================
     sync_dpram #(
         .DATA_WIDTH(32),
-        .ADDR_WIDTH(8)   // 256 entries (only 32 used, but helps BRAM inference)
+        .ADDR_WIDTH(8),  // 256 entries (only 32 used, but helps BRAM inference)
+        .NO_RW_CHECK(1'b1)
     ) bank_b (
         .wclk(clk),
         .rclk(clk),
