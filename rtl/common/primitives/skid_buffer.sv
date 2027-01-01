@@ -54,37 +54,31 @@ module skid_buffer #(
         end
     end
 
+    // The data-slot enables use out_ready directly rather than deriving them
+    // through the valid next-state chain. This keeps the downstream-ready path
+    // to the wide payload registers shallow.
     always_comb begin
-        out_data_next   = out_data_current;
-        out_valid_next  = out_valid_current;
-        skid_data_next  = skid_data_current;
-        skid_valid_next = skid_valid_current;
-
         out_pop_current = out_valid_current && out_ready;
         in_push_current = in_valid && in_ready_current;
 
-        // Pop from output slot first.
-        if (out_pop_current) begin
-            if (skid_valid_current) begin
-                out_data_next   = skid_data_current;
-                out_valid_next  = 1'b1;
-                skid_valid_next = 1'b0;
-            end else begin
-                out_valid_next = 1'b0;
-            end
+        // Output slot updates directly when the skid entry drains or when an
+        // incoming beat replaces the current head (empty or simultaneous pop).
+        out_data_next = out_data_current;
+        if (out_pop_current && skid_valid_current) begin
+            out_data_next = skid_data_current;
+        end else if (in_push_current && (!out_valid_current || out_ready)) begin
+            out_data_next = in_data;
         end
 
-        // Push new input data.
-        if (in_push_current) begin
-            if (!out_valid_next) begin
-                out_data_next  = in_data;
-                out_valid_next = 1'b1;
-            end else begin
-                skid_data_next  = in_data;
-                skid_valid_next = 1'b1;
-            end
+        skid_data_next = skid_data_current;
+        if (in_push_current && out_valid_current && !out_ready) begin
+            skid_data_next = in_data;
         end
 
+        out_valid_next = (out_valid_current && (!out_ready || skid_valid_current))
+                         || in_push_current;
+        skid_valid_next = !out_ready
+                          && (skid_valid_current || (out_valid_current && in_push_current));
         in_ready_next = !(out_valid_next && skid_valid_next);
     end
 
