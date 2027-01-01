@@ -2,47 +2,55 @@
 
 ## Summary
 
-This document records the investigation into building a pre-baked custom runner
-image that eliminates per-job tool installation in both the CI workflow and the
-Copilot setup-steps workflow.  It covers the analysis of the current state,
-the chosen approach, caveats, and the exact file changes needed to activate the
-image once it has been built and published.
+This document records the investigation and migration to a pre-baked custom
+runner image that eliminates per-job tool installation in the CI workflow.  The
+image is built by `.github/workflows/build-runner-image.yml`, published to GHCR,
+and consumed by `.github/workflows/ci.yml` via the `container:` key.
+
+The image pins the same FPGA/simulation toolchain used by the local development
+environment — **OSS CAD Suite release 20260727** — instead of the older Ubuntu
+apt packages (`yosys` 0.52, `nextpnr-ecp5` 0.9-3, `fpga-trellis` 1.4-3,
+`verilator` 5.032).  That version mismatch caused place-and-route results and
+timing slack to diverge between local runs and CI, which broke the iCE Pi Zero
+timing gate (100 MHz / 1.0 ns slack).
+
+Pinned tool versions from OSS CAD Suite 20260727:
+
+| Tool | Version |
+|---|---|
+| Yosys | `0.67+94` (git sha1 `7defa5186`) |
+| nextpnr-ecp5 | `0.10-100` (`fb95bb8e`) |
+| Project Trellis / ecppack | bundled (`1.4-79-g56bb170`) |
+| Verilator | `5.051` (`devel rev v5.050-99-gf8fb1d664`) |
+
+Source archive:
+`https://github.com/YosysHQ/oss-cad-suite-build/releases/download/2026-07-27/oss-cad-suite-linux-x64-20260727.tgz`
 
 ---
 
 ## Problem Statement
 
-Every CI job and every Copilot coding-agent session currently spends 2–5 minutes
-installing the same heavy apt packages (Verilator, yosys, nextpnr-ecp5, FPGA
-trellis libraries, openFPGALoader) and setting up the Rust toolchain, even though
-those tools never change between runs.
+CI previously ran directly on `ubuntu-26.04` and installed distro packages via
+`awalsh128/cache-apt-pkgs-action`.  Those packages lag the local OSS CAD Suite
+release, and small nextpnr/Yosys version differences change synthesis mapping
+and place-and-route placement enough to change achievable Fmax and timing slack.
 
-`awalsh128/cache-apt-pkgs-action` mitigates this on cache hits, but:
+In addition to version drift:
 
-- Cache misses (new cache key, first run of a PR, weekly cache expiry) pay the
-  full install cost.
-- The cache does not help with Rust toolchain setup
-  (`actions-rust-lang/setup-rust-toolchain@v1`), which always downloads the
-  manifest and verifies the toolchain.
-- The Copilot agent's `copilot-setup-steps` job runs on every agent session start
-  — a slow setup step directly delays the agent's first useful action.
+- Every CI job and Copilot session paid the apt + Rust toolchain setup cost.
+- `cache-apt-pkgs-action` misses (new cache key, first run, expiry) paid full
+  install time.
+- The devcontainer has its own separate tool list (Verilator from source, no
+  FPGA tools), with no single source of truth.
 
-Additionally, the two workflow files have quietly diverged in their package lists:
+### Why the first migration attempt was reverted
 
-| Package | `ci.yml` | `copilot-setup-steps.yml` |
-|---|---|---|
-| `verilator` | ✅ | ✅ |
-| `yosys` | ✅ | ✅ |
-| `fpga-trellis` | ✅ | ✅ |
-| `fpga-trellis-database` | ✅ | ✅ |
-| `nextpnr-ecp5` | ✅ | ✅ |
-| `openfpgaloader` | ✅ | ✅ |
-| `libasound2-dev` | ✅ | ✅ |
-| `libudev-dev` | ✅ | ✅ |
-| `gcc-riscv64-unknown-elf` | ❌ | ✅ |
-
-The devcontainer also has its own separate list (no FPGA tools; Verilator from
-source).  There is no single source of truth.
+PR #553 (`de4b726`) switched `ci.yml` and `copilot-setup-steps.yml` to
+`ghcr.io/impakt73/ai-rust-hw-dev/runner:latest`, but the runner image had never
+been built: `build-runner-image.yml` had zero runs and the GHCR package did not
+exist.  The switch was reverted in `e97e962` (which also reverted the `zstd`
+addition).  The migration therefore requires building/publishing the image
+**before** switching CI jobs to pull `:latest`.
 
 ---
 
@@ -59,214 +67,166 @@ Pro, Team, Enterprise) and does not require self-hosted runners.
 ```yaml
 jobs:
   test:
-    runs-on: ubuntu-latest          # Standard GitHub-hosted runner
+    runs-on: ubuntu-26.04
     container:
-      image: ghcr.io/impakt73/ai-rust-hw-dev/runner:latest
+      image: ghcr.io/${{ github.repository }}/runner:latest
       credentials:
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}
+    permissions:
+      contents: read
+      packages: read
 ```
 
-GitHub spins up an `ubuntu-latest` host, then runs every step inside the
+GitHub spins up an `ubuntu-26.04` host, then runs every step inside the
 specified container. This trades per-job package installation for a GHCR image
-pull, making startup time more predictable and moving tool setup work into a
+pull, making startup time predictable and moving tool setup work into a
 separate image-build workflow.
 
-### Trade-offs
+### GHCR visibility and credentials
 
-| | Current (`cache-apt-pkgs-action`) | Custom image (`container:`) |
-|---|---|---|
-| Startup bottleneck | apt + rustup setup on each job | GHCR image pull on each job |
-| Package list drift | Two files, easy to forget | One Dockerfile |
-| GitHub plan required | Free | Free |
-| Image maintenance | None | Must rebuild on Ubuntu updates |
-| Cargo deps cached | Yes (`actions/cache`) | Yes, with cache-path update |
+The image is published as a repository-linked GHCR package via
+`docker/login-action` using `GITHUB_TOKEN` with `packages: write`.  Container
+jobs authenticate with `github.actor` / `secrets.GITHUB_TOKEN` and request
+`packages: read`.
 
----
-
-## Verilator Version Caveat
-
-The devcontainer builds Verilator **from source** with the comment:
-
-> "to ensure compatibility with marlin / the `--lib-create` and `-j 0` options
-> used by the test harness"
-
-The CI workflow uses the **apt package** from `ubuntu-24.04`. CI tests
-currently pass with that distro-packaged version, so the runner image also uses
-the apt version to match CI behaviour. Before activation, verify the exact
-package version with `apt show verilator` (or `verilator --version`) in the
-target environment.
-
-**Action required before activating the custom image:** Verify that
-`verilator --version` in CI matches what the devcontainer builds from source.
-If the apt version is too old (e.g. missing `--lib-create`), the runner
-Dockerfile must be updated to build from source — see `.devcontainer/Dockerfile`
-for the build recipe.
+If the package is kept private, same-repository workflows can pull it with
+those credentials.  Making the package public (user/org Settings → Packages →
+`runner` → Change visibility) allows fork PRs and local pulls without auth and
+is recommended.  If a workflow adds a top-level `permissions:` block later,
+include `packages: read` there as well.
 
 ---
 
-## New Files Created
+## Toolchain Details
+
+### Base OS
+
+`ubuntu:26.04` matches the `runs-on: ubuntu-26.04` GitHub-hosted runner and the
+CI environment.  Keeping the container base aligned with the host avoids
+glibc/kernel ABI surprises.
+
+### OSS CAD Suite instead of apt
+
+The Dockerfile installs OSS CAD Suite 20260727 under `/opt/oss-cad-suite` and
+puts `/opt/oss-cad-suite/bin` and `/opt/oss-cad-suite/py3bin` on `PATH` with
+`VERILATOR_ROOT=/opt/oss-cad-suite/share/verilator`.
+
+apt `verilator`, `yosys`, `nextpnr-ecp5`, `fpga-trellis`, and
+`fpga-trellis-database` are **not installed**, so PATH resolution is
+unambiguous.  The image build and the CI workflow both assert:
+
+- `/opt/oss-cad-suite/VERSION` equals `20260727`
+- `command -v` resolves `yosys`, `nextpnr-ecp5`, `ecppack`, `verilator`, and
+  `openFPGALoader` to `/opt/oss-cad-suite/bin/...`
+- exact version strings match Yosys `0.67+94`, nextpnr `0.10-100-gfb95bb8e`,
+  and Verilator `5.051`
+
+Remaining apt packages are core build tooling (`build-essential`, `perl`,
+`python3`, `zstd`, etc.), `gcc-riscv64-unknown-elf`, and Rust system
+dependencies (`libasound2-dev`, `libudev-dev`).
+
+### Verilator
+
+Verilator now comes from OSS CAD Suite 5.051, matching the local development
+environment and satisfying the marlin harness requirements (`--lib-create`,
+`-j 0`).  This also removes the previous discrepancy where the devcontainer
+built Verilator from source while CI used an older apt version.
+
+---
+
+## Files
 
 ### `.github/runner/Dockerfile`
 
-The unified package manifest and Rust toolchain definition.  This is the
-single source of truth for all tools required by CI and Copilot sessions.
+Single source of truth for CI tooling:
 
-Key design decisions:
-- `ubuntu:24.04` base — mirrors the OS version used by GitHub's `ubuntu-latest`
-  hosted runners (GitHub began switching `ubuntu-latest` to 24.04 in Dec 2024,
-  with the rollout completing in Jan 2025). Keeping the base version in sync
-  with the host runner avoids subtle glibc / kernel ABI differences between
-  the container and its host.
+- `ubuntu:26.04` base
+- pinned OSS CAD Suite 20260727 (Yosys, nextpnr-ecp5, ecppack/trellis,
+  Verilator 5.051, openFPGALoader)
+- no apt FPGA/Verilator packages
+- RISC-V GCC cross-compiler
 - Rust installed system-wide (`RUSTUP_HOME=/usr/local/rustup`,
-  `CARGO_HOME=/usr/local/cargo`) so that container jobs running as root find
-  `cargo`/`rustc` on `$PATH` without sourcing `.cargo/env`.
-- `riscv32imafc-unknown-none-elf` target baked in.
-- `gcc-riscv64-unknown-elf` included (closes the drift vs. `copilot-setup-steps.yml`).
-- End-to-end smoke test at build time — a broken install fails the image build,
-  not a CI run.
+  `CARGO_HOME=/usr/local/cargo`) with `riscv32imafc-unknown-none-elf`
+- build-time smoke test asserting exact tool paths and versions
 
 ### `.github/workflows/build-runner-image.yml`
 
-Builds and pushes `ghcr.io/impakt73/ai-rust-hw-dev/runner:latest` to GHCR whenever
-`.github/runner/Dockerfile` changes on `main`, or on manual dispatch.
+Builds and pushes `ghcr.io/impakt73/ai-rust-hw-dev/runner:latest` (plus a
+`sha-<short-sha>` tag) whenever the Dockerfile or build workflow changes on
+`main`, or on manual `workflow_dispatch`.  Manual dispatch also publishes
+`:latest`, so a branch image can be built and validated before the CI workflow
+migration is merged.
 
-Uses Docker Buildx with GHA layer caching so incremental rebuilds (e.g. bumping
-a single package version) are fast.
+### `.github/workflows/ci.yml`
+
+- Runs the `test` job in `ghcr.io/${{ github.repository }}/runner:latest`
+  with `GITHUB_TOKEN` credentials and `packages: read`.
+- Removes all apt/Rust/cross-compiler setup steps.
+- Verifies exact toolchain paths/versions before building.
+- Uses `/usr/local/cargo/...` paths for Cargo caching.
+- Bumps `FPGA_TOOL_CACHE_VERSION` to
+  `v6-oss-cad-suite-20260727` and includes the suite release in the Cargo cache
+  key and the Dockerfile in the FPGA cache hash so stale bitstreams/Cargo
+  artifacts from the old apt toolchain are not reused.
+
+### `.github/workflows/copilot-setup-steps.yml`
+
+Left unchanged.  The project now uses local agents for Copilot-style workflows,
+so migrating the Copilot setup workflow is no longer tracked.
 
 ---
 
-## Migration Steps (activate after image is built and verified)
+## Activation & Validation
 
-### Step 1 — Build and verify the image locally
+The image must exist in GHCR before (or immediately after) the CI workflow
+switch lands.  Recommended sequence:
+
+1. Build and push the image from the branch with the Dockerfile changes:
+
+   ```bash
+   gh workflow run build-runner-image.yml --ref <branch>
+   gh run watch
+   ```
+
+   Confirm the `:latest` and `:sha-...` tags were pushed.  If GHCR package
+   visibility is private, make it public or rely on the `GITHUB_TOKEN`
+   credentials configured in the job.
+
+2. Run the migrated CI workflow on the PR and verify:
+   - version verification step prints Yosys `0.67+94`, nextpnr
+     `0.10-100-gfb95bb8e`, and Verilator `5.051`
+   - all Rust/Verilator tests pass with Verilator 5.051
+   - default iCE Pi Zero synthesis timing matches local results (including the
+     100 MHz / 1.0 ns slack gate)
+
+3. Local validation (no Docker daemon required for these checks):
+
+   ```bash
+   verilator --version
+   yosys --version
+   nextpnr-ecp5 --version
+   cargo test
+   (cd rtl/fpga && make)
+   ```
+
+Local image build equivalent (when Docker is available):
 
 ```bash
-# Build — context is the .github/runner directory (same as the workflow).
-# Pass your actual repo URL so the GHCR label is correct.
 docker build \
   --build-arg REPO_URL=https://github.com/impakt73/ai-rust-hw-dev \
   -t ghcr.io/impakt73/ai-rust-hw-dev/runner:test \
   .github/runner
 
-# Smoke-test interactively
 docker run --rm ghcr.io/impakt73/ai-rust-hw-dev/runner:test bash -c "
-  verilator --version
   yosys --version
   nextpnr-ecp5 --version
+  verilator --version
   riscv64-unknown-elf-gcc --version
   rustc --version
   cargo --version
-  rustup target list --installed | grep riscv32imafc
 "
 ```
-
-### Step 2 — Push the image via `build-runner-image.yml`
-
-Merge a change to `.github/runner/Dockerfile` into `main` (or trigger
-`workflow_dispatch`) to publish `ghcr.io/impakt73/ai-rust-hw-dev/runner:latest`.
-
-Make the GHCR package **public** (repository Settings → Packages → runner →
-Change visibility) *or* ensure workflows pass `GITHUB_TOKEN` credentials to
-pull private packages.
-
-### Step 3 — Update `ci.yml`
-
-```diff
- jobs:
-   test:
-     runs-on: ubuntu-latest
-+    container:
-+      image: ghcr.io/impakt73/ai-rust-hw-dev/runner:latest
-+      credentials:
-+        username: ${{ github.actor }}
-+        password: ${{ secrets.GITHUB_TOKEN }}
-     env:
-       FPGA_TOOL_CACHE_VERSION: v4
-
-     steps:
-     - uses: actions/checkout@v4
-
--    - name: Cache and install system packages
--      uses: awalsh128/cache-apt-pkgs-action@v1
--      with:
--        packages: verilator libasound2-dev libudev-dev yosys fpga-trellis fpga-trellis-database nextpnr-ecp5 openfpgaloader
--        version: v4
--
--    - name: Verify Verilator installation
--      run: verilator --version
-
-     - name: Run RTL lint
-       run: find rtl/common -name '*.sv' -exec verilator --lint-only -Wno-MULTITOP {} +
-
--    - name: Install Rust
--      uses: actions-rust-lang/setup-rust-toolchain@v1
--      with:
--        toolchain: stable
--        cache: false
--
--    - name: Install RISC-V Rust Target
--      run: rustup target add riscv32imafc-unknown-none-elf
--
-     - name: Verify FPGA tools installation
-       run: |
-         yosys --version
-         nextpnr-ecp5 --version
-```
-
-The `actions/cache@v4` steps for Cargo and FPGA synthesis artifacts are
-**mostly kept as-is** — Cargo dependencies are project-specific and not baked
-into the image, but the Cargo cache paths must be updated from `~/.cargo/...`
-to `/usr/local/cargo/...` (or the workflow must export `CARGO_HOME`) because
-the runner image installs Rust system-wide.
-
-If the GHCR package remains private and this workflow later adds an explicit
-`permissions:` block, include `packages: read` so the container pull can
-authenticate with `GITHUB_TOKEN`.
-
-### Step 4 — Update `copilot-setup-steps.yml`
-
-Apply the same diff pattern as Step 3.  The `container:` key tells the Copilot
-coding agent what environment it is running in, replacing the install steps
-with an image pull.
-
-```diff
- jobs:
-   copilot-setup-steps:
-     runs-on: ubuntu-latest
-+    container:
-+      image: ghcr.io/impakt73/ai-rust-hw-dev/runner:latest
-+      credentials:
-+        username: ${{ github.actor }}
-+        password: ${{ secrets.GITHUB_TOKEN }}
-      permissions:
-        contents: read
-        packages: read
-
-     steps:
-       - name: Checkout repository
-         uses: actions/checkout@v4
-
--      - name: Cache and install apt packages
--        uses: awalsh128/cache-apt-pkgs-action@v1
--        with:
--          packages: verilator gcc-riscv64-unknown-elf libasound2-dev libudev-dev yosys fpga-trellis fpga-trellis-database nextpnr-ecp5 openfpgaloader
--          version: v4
--
--      - name: Install Rust Toolchain
--        uses: actions-rust-lang/setup-rust-toolchain@v1
--        with:
--          toolchain: stable
--          cache: false
--
--      - name: Install RISC-V Rust Target
--        run: rustup target add riscv32imafc-unknown-none-elf
--
-```
-
-### Step 5 — Verify on a PR
-
-Open a PR with the Step 3 + 4 changes.  Confirm both workflow jobs pass and
-note the wall-clock improvement in the job summary.
 
 ---
 
@@ -280,22 +240,15 @@ note the wall-clock improvement in the job summary.
 | Self-hosted runner | Not required |
 | Larger Runner subscription | Not required |
 
-The only plan-gated feature not used here is "custom AMI images" for hosted
-runners (Team/Enterprise).  The `container:` approach is the universally
-compatible alternative.
-
 ---
 
 ## Future Improvements
 
 - **Pin image by digest** in workflow files instead of `:latest` for full
   reproducibility (`image: ghcr.io/impakt73/ai-rust-hw-dev/runner@sha256:...`).
-  The build workflow already emits SHA-tagged images for traceability, but a
-  digest pin guarantees an exact immutable image even if tags are later moved.
 - **Nightly rebuild workflow** — schedule `build-runner-image.yml` weekly to
   pick up Ubuntu security patches without waiting for a Dockerfile edit.
 - **Multi-platform image** — add `platforms: linux/amd64,linux/arm64` to
   `build-push-action` if ARM-based runners are ever needed.
 - **Devcontainer unification** — consider rebasing `.devcontainer/Dockerfile`
-  on `.github/runner/Dockerfile` (or a shared base layer) and adding the FPGA
-  tools that are currently missing from the devcontainer.
+  on `.github/runner/Dockerfile` and pinning the same OSS CAD Suite release.

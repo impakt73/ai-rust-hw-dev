@@ -1,32 +1,5 @@
 name: CI
 
-# RUNNER IMAGE MIGRATION (TODO — activate once .github/runner/Dockerfile is
-# built and pushed to GHCR via build-runner-image.yml):
-#
-# Replace the three setup steps below (apt packages, Rust toolchain, RISC-V
-# target) with a single `container:` key on the job, e.g.:
-#
-#   jobs:
-#     test:
-#       runs-on: ubuntu-latest
-#       container:
-#         image: ghcr.io/impakt73/ai-rust-hw-dev/runner:latest
-#         credentials:
-#           username: ${{ github.actor }}
-#           password: ${{ secrets.GITHUB_TOKEN }}
-#
-# If the GHCR package stays private, also add `packages: read` to workflow or job
-# permissions, and update the Cargo cache paths to `/usr/local/cargo/...` because
-# the runner image bakes Rust into `CARGO_HOME=/usr/local/cargo`.
-#
-# Then delete:
-#   - "Cache and install system packages" step
-#   - "Verify Verilator installation" step
-#   - "Install Rust" step
-#   - "Install RISC-V Rust Target" step
-#
-# See docs/research/custom-runner-image.md for the full migration guide.
-
 on:
   push:
     branches:
@@ -38,53 +11,53 @@ on:
 jobs:
   test:
     runs-on: ubuntu-26.04
+    container:
+      image: ghcr.io/${{ github.repository }}/runner:latest
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    permissions:
+      contents: read
+      packages: read
     env:
-      FPGA_TOOL_CACHE_VERSION: v5
-    
+      OSS_CAD_SUITE_RELEASE: "20260727"
+      FPGA_TOOL_CACHE_VERSION: v6-oss-cad-suite-20260727
+
     steps:
     - uses: actions/checkout@v4
 
-    - name: Refresh apt package index
-      run: sudo apt-get update
-
-    - name: Cache and install system packages
-      uses: awalsh128/cache-apt-pkgs-action@v1
-      with:
-        packages: verilator libasound2-dev libudev-dev yosys fpga-trellis fpga-trellis-database nextpnr-ecp5 openfpgaloader
-        version: v6
-    
-    - name: Verify Verilator installation
-      run: verilator --version
+    - name: Verify FPGA toolchain versions
+      run: |
+        test "$(tr -d '\r\n' < /opt/oss-cad-suite/VERSION)" = "${OSS_CAD_SUITE_RELEASE}"
+        test "$(command -v yosys)" = /opt/oss-cad-suite/bin/yosys
+        test "$(command -v nextpnr-ecp5)" = /opt/oss-cad-suite/bin/nextpnr-ecp5
+        test "$(command -v ecppack)" = /opt/oss-cad-suite/bin/ecppack
+        test "$(command -v verilator)" = /opt/oss-cad-suite/bin/verilator
+        test "$(command -v openFPGALoader)" = /opt/oss-cad-suite/bin/openFPGALoader
+        yosys --version
+        nextpnr-ecp5 --version
+        verilator --version
+        yosys --version | grep -F "Yosys 0.67+94"
+        nextpnr-ecp5 --version 2>&1 | grep -F "nextpnr-0.10-100-gfb95bb8e"
+        verilator --version | grep -F "Verilator 5.051"
+        riscv64-unknown-elf-gcc --version
+        rustc --version
+        cargo --version
 
     - name: Run RTL lint
       run: find rtl/common -name '*.sv' -exec verilator --lint-only -Wno-MULTITOP {} +
-    
-    - name: Verify FPGA tools installation
-      run: |
-        yosys --version
-        nextpnr-ecp5 --version
-    
-    - name: Install Rust
-      uses: actions-rust-lang/setup-rust-toolchain@v1
-      with:
-        toolchain: stable
-        # Disable built-in cache; use manual Cargo caching below for better control
-        cache: false
-    
-    - name: Install RISC-V Rust Target
-      run: rustup target add riscv32imafc-unknown-none-elf
-    
+
     - name: Cache cargo dependencies and build artifacts
       uses: actions/cache@v4
       with:
         path: |
-          ~/.cargo/registry/index/
-          ~/.cargo/registry/cache/
-          ~/.cargo/git/db/
+          /usr/local/cargo/registry/index/
+          /usr/local/cargo/registry/cache/
+          /usr/local/cargo/git/db/
           target/
-        key: ${{ runner.os }}-ubuntu-26.04-cargo-${{ hashFiles('**/Cargo.lock') }}
+        key: ${{ runner.os }}-ubuntu-26.04-oss-cad-suite-${{ env.OSS_CAD_SUITE_RELEASE }}-cargo-${{ hashFiles('**/Cargo.lock') }}
         restore-keys: |
-          ${{ runner.os }}-ubuntu-26.04-cargo-
+          ${{ runner.os }}-ubuntu-26.04-oss-cad-suite-${{ env.OSS_CAD_SUITE_RELEASE }}-cargo-
 
     - name: Cache default FPGA synthesis artifacts
       id: fpga-cache
@@ -92,32 +65,32 @@ jobs:
       with:
         path: |
           rtl/fpga/build/ecp5_icepi_zero/riscv_fpga.bit
-        key: ${{ runner.os }}-fpga-synth-ecp5-${{ env.FPGA_TOOL_CACHE_VERSION }}-${{ hashFiles('rtl/**/*.sv', 'rtl/fpga/ecp5_icepi_zero/**/*.sv', 'rtl/fpga/ecp5_icepi_zero/**/*.lpf', 'rtl/fpga/ecp5_icepi_zero/**/*.sdc', 'rtl/fpga/Makefile', 'rtl/fpga/*.py') }}
-    
+        key: ${{ runner.os }}-fpga-synth-ecp5-${{ env.FPGA_TOOL_CACHE_VERSION }}-${{ hashFiles('rtl/**/*.sv', 'rtl/fpga/ecp5_icepi_zero/**/*.sv', 'rtl/fpga/ecp5_icepi_zero/**/*.lpf', 'rtl/fpga/ecp5_icepi_zero/**/*.sdc', 'rtl/fpga/Makefile', 'rtl/fpga/*.py', '.github/runner/Dockerfile') }}
+
     - name: Check formatting
       run: cargo fmt -- --check
-    
+
     - name: Run clippy
       run: cargo clippy -- -D warnings
-    
+
     - name: Check rust-test-program formatting
       working-directory: rust-test-program
       run: cargo fmt -- --check
-    
+
     - name: Run clippy on rust-test-program
       working-directory: rust-test-program
       run: cargo clippy --release -- -D warnings
 
     - name: Build
       run: cargo build --verbose
-    
+
     - name: Run tests
       run: cargo test --verbose
-    
+
     - name: Build rust-test-program
       working-directory: rust-test-program
       run: cargo build --release --verbose
-    
+
     - name: Verify default FPGA synthesis (cache miss)
       if: steps.fpga-cache.outputs.cache-hit != 'true'
       working-directory: rtl/fpga
