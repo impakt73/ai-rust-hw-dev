@@ -1,13 +1,14 @@
 name: Build Runner Image
 
-# Builds and pushes the pre-baked CI/Copilot runner image to GHCR.
+# Builds and pushes the pre-baked CI runner image to GHCR.
 #
 # Triggered automatically when the Dockerfile changes on main so the image
 # always reflects the current tool versions.  Also dispatchable manually so
-# maintainers can force a rebuild (e.g. to pick up Ubuntu security updates).
+# maintainers can force a rebuild (e.g. to pick up Ubuntu security updates or
+# to validate a branch image before merging CI workflow changes).
 #
-# The published image is used by ci.yml and copilot-setup-steps.yml via the
-# `container:` key, eliminating per-job apt installs and Rust toolchain setup.
+# The published image is used by ci.yml via the `container:` key, eliminating
+# per-job apt installs and Rust toolchain setup.
 #
 # See docs/research/custom-runner-image.md for the migration guide.
 
@@ -17,6 +18,7 @@ on:
       - main
     paths:
       - .github/runner/Dockerfile
+      - .github/workflows/build-runner-image.yml
   workflow_dispatch:
 
 permissions:
@@ -44,8 +46,10 @@ jobs:
         with:
           images: ghcr.io/${{ github.repository }}/runner
           tags: |
-            # Tag :latest on pushes to main
-            type=raw,value=latest,enable={{is_default_branch}}
+            # Tag :latest on main pushes and manual dispatches (dispatch is used
+            # to validate a branch image before the corresponding CI migration
+            # is merged).
+            type=raw,value=latest
             # Tag :sha-<short-sha> for traceability
             type=sha,prefix=sha-
 
@@ -78,6 +82,3 @@ jobs:
           echo "    credentials:"
           echo "      username: \${{ github.actor }}"
           echo "      password: \${{ secrets.GITHUB_TOKEN }}"
-          echo ""
-          echo "Then remove the 'Cache and install apt packages' and"
-          echo "'Install Rust Toolchain' / 'Install RISC-V Rust Target' steps."

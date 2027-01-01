@@ -1,11 +1,18 @@
 # .github/runner/Dockerfile
 #
-# Pre-baked CI/Copilot runner image for the RISC-V hardware verification project.
+# Pre-baked CI runner image for the RISC-V hardware verification project.
 #
-# Base: ubuntu:24.04 — matches the OS version used by GitHub's ubuntu-latest hosted
-# runners (GitHub switched ubuntu-latest to 24.04 starting Dec 2024 and completing
-# in Jan 2025).
-# Keeping the base in sync with the host runner avoids glibc / kernel ABI surprises.
+# Base: ubuntu:26.04 — matches the `runs-on: ubuntu-26.04` CI job so the
+# container and host runner share the same glibc / kernel ABI baseline.
+#
+# FPGA/simulation toolchain: pinned OSS CAD Suite release 20260727, matching
+# the local development environment:
+#   - Yosys 0.67+94 (git sha1 7defa5186)
+#   - nextpnr-ecp5 0.10-100 (fb95bb8e)
+#   - Project Trellis / ecppack (bundled with OSS CAD Suite)
+#   - Verilator 5.051
+# Apt packages for verilator/yosys/nextpnr/fpga-trellis are intentionally NOT
+# installed so PATH resolution is unambiguous and matches local timing results.
 #
 # BUILD LOCALLY (for testing; run from the repository root):
 #   docker build \
@@ -16,7 +23,7 @@
 # USE IN A JOB (after image is pushed):
 #   jobs:
 #     test:
-#       runs-on: ubuntu-latest
+#       runs-on: ubuntu-26.04
 #       container:
 #         image: ghcr.io/<org>/<repo>/runner:latest
 #         credentials:
@@ -26,7 +33,7 @@
 # See docs/research/custom-runner-image.md for the full migration guide and
 # GitHub plan/runner requirements.
 
-FROM ubuntu:24.04
+FROM ubuntu:26.04
 
 # Pass the full repository URL at build time so the image is correctly attributed
 # in GHCR.  The build-runner-image.yml workflow sets this automatically via
@@ -34,42 +41,48 @@ FROM ubuntu:24.04
 #   --build-arg REPO_URL=https://github.com/<org>/<repo>
 ARG REPO_URL=https://github.com/impakt73/ai-rust-hw-dev
 LABEL org.opencontainers.image.source="${REPO_URL}"
-LABEL org.opencontainers.image.description="Pre-baked CI/Copilot runner: Verilator, FPGA tools, RISC-V GCC, Rust stable"
+LABEL org.opencontainers.image.description="Pre-baked CI runner: OSS CAD Suite 20260727 (Yosys, nextpnr-ecp5, Verilator 5.051), RISC-V GCC, Rust stable"
 
 ENV DEBIAN_FRONTEND=noninteractive
 
 # ---------------------------------------------------------------------------
 # System packages
-# Unified list from ci.yml + copilot-setup-steps.yml + devcontainer.
-# NOTE: Verilator is installed from apt to match current ci.yml behaviour.
-#       See docs/research/custom-runner-image.md for the devcontainer discrepancy
-#       (devcontainer builds Verilator from source for marlin compatibility).
-#       If the apt package ever lacks required marlin options such as
-#       `--lib-create` or `-j 0`, switch this image to the devcontainer's
-#       build-from-source recipe before activating it in CI.
+# Keep only OS/runtime dependencies; all FPGA and Verilator tools come from the
+# pinned OSS CAD Suite below.  In particular, do not install apt verilator,
+# yosys, nextpnr-ecp5, fpga-trellis, or fpga-trellis-database.
 # ---------------------------------------------------------------------------
 RUN apt-get update && apt-get install -y --no-install-recommends \
     # ---------- Core build tools ----------
     build-essential \
+    ca-certificates \
     curl \
     git \
-    ca-certificates \
+    perl \
     pkg-config \
-    # ---------- RTL simulation ----------
-    verilator \
-    # ---------- FPGA toolchain ----------
-    yosys \
-    fpga-trellis \
-    fpga-trellis-database \
-    nextpnr-ecp5 \
-    openfpgaloader \
+    python3 \
+    zstd \
     # ---------- RISC-V cross-compiler ----------
-    # Required by copilot-setup-steps; absent from ci.yml (intentional gap now closed).
     gcc-riscv64-unknown-elf \
     # ---------- Rust system dependencies ----------
     libasound2-dev \
     libudev-dev \
     && rm -rf /var/lib/apt/lists/*
+
+# ---------------------------------------------------------------------------
+# Pinned OSS CAD Suite (Yosys, nextpnr-ecp5, ecppack/trellis, Verilator 5.051)
+# ---------------------------------------------------------------------------
+ARG OSS_CAD_SUITE_RELEASE=20260727
+ARG OSS_CAD_SUITE_URL=https://github.com/YosysHQ/oss-cad-suite-build/releases/download/2026-07-27/oss-cad-suite-linux-x64-20260727.tgz
+
+RUN curl -fsSL -o /tmp/oss-cad-suite.tgz "${OSS_CAD_SUITE_URL}" \
+    && tar -xzf /tmp/oss-cad-suite.tgz -C /opt \
+    && rm -f /tmp/oss-cad-suite.tgz \
+    && test "$(tr -d '\r\n' < /opt/oss-cad-suite/VERSION)" = "${OSS_CAD_SUITE_RELEASE}" \
+    && test -x /opt/oss-cad-suite/bin/yosys \
+    && test -x /opt/oss-cad-suite/bin/nextpnr-ecp5 \
+    && test -x /opt/oss-cad-suite/bin/verilator \
+    && test -x /opt/oss-cad-suite/bin/ecppack \
+    && test -d /opt/oss-cad-suite/share/trellis
 
 # ---------------------------------------------------------------------------
 # Rust toolchain
@@ -79,7 +92,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # ---------------------------------------------------------------------------
 ENV RUSTUP_HOME=/usr/local/rustup \
     CARGO_HOME=/usr/local/cargo \
-    PATH=/usr/local/cargo/bin:$PATH
+    VERILATOR_ROOT=/opt/oss-cad-suite/share/verilator \
+    PATH=/usr/local/cargo/bin:/opt/oss-cad-suite/bin:/opt/oss-cad-suite/py3bin:${PATH}
 
 RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
     | sh -s -- -y --no-modify-path --default-toolchain stable \
@@ -90,11 +104,16 @@ RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
     && rustup target list --installed | grep riscv32imafc-unknown-none-elf
 
 # ---------------------------------------------------------------------------
-# Smoke-test all other tooling — fail the image build early if anything is
-# missing or broken rather than discovering it mid-CI run.
+# Smoke-test the pinned toolchain — fail the image build early if anything is
+# missing, shadowed by an apt package, or at the wrong version.
 # ---------------------------------------------------------------------------
-RUN verilator --version \
-    && yosys --version \
-    && nextpnr-ecp5 --version \
+RUN test "$(command -v yosys)" = /opt/oss-cad-suite/bin/yosys \
+    && yosys --version | grep -F "Yosys 0.67+94" \
+    && test "$(command -v nextpnr-ecp5)" = /opt/oss-cad-suite/bin/nextpnr-ecp5 \
+    && nextpnr-ecp5 --version 2>&1 | grep -F "nextpnr-0.10-100-gfb95bb8e" \
+    && test "$(command -v ecppack)" = /opt/oss-cad-suite/bin/ecppack \
+    && test "$(command -v verilator)" = /opt/oss-cad-suite/bin/verilator \
+    && verilator --version | grep -F "Verilator 5.051" \
+    && test "$(command -v openFPGALoader)" = /opt/oss-cad-suite/bin/openFPGALoader \
     && riscv64-unknown-elf-gcc --version \
-    && command -v openFPGALoader
+    && zstd --version
